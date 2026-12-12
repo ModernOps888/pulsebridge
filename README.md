@@ -326,3 +326,10 @@ pulsebridge/
 
 PulseBridge is open-source software licensed under the [MIT License](LICENSE).
 Created for the modern AI engineering era.
+---
+
+## Live Architecture Showcase & Simulator
+
+- **PulseBridge Interactive Showcase & Mobile Simulator:** [https://infinitytechstack.uk/pulsebridge](https://infinitytechstack.uk/pulsebridge)
+- **Free Cursor IDE & MCP Academies:** [Cursor Academy](https://infinitytechstack.uk/cursor-academy) · [MCP Academy](https://infinitytechstack.uk/mcp)
+- **Full Systems Portfolio:** [https://infinitytechstack.uk/consulting](https://infinitytechstack.uk/consulting)
