@@ -7,6 +7,7 @@ mod remote_action;
 mod state;
 mod system_telemetry;
 mod watchers;
+mod workspace;
 mod ws;
 
 use std::net::SocketAddr;
@@ -61,24 +62,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Launch background file & state watchers for Antigravity, Cursor, and VS Code
     start_ide_watchers(state.clone());
 
-    // Restricted CORS Policy: allow localhost, local LAN IP, and Cloudflare quick tunnels
-    let lan_ip_str = auth_manager.get_lan_ip().to_string();
+    // Restricted CORS Policy: strict URL scheme + host validation
+    let auth_for_cors = auth_manager.clone();
     let cors = CorsLayer::new()
         .allow_origin(tower_http::cors::AllowOrigin::predicate(move |origin, _parts| {
             let origin_str = match origin.to_str() {
                 Ok(s) => s,
                 Err(_) => return false,
             };
-            if origin_str.starts_with("http://localhost") || origin_str.starts_with("http://127.0.0.1") {
-                return true;
-            }
-            if origin_str.starts_with(&format!("http://{}", lan_ip_str)) {
-                return true;
-            }
-            if origin_str.ends_with(".trycloudflare.com") {
-                return true;
-            }
-            false
+            is_origin_allowed(origin_str, &auth_for_cors)
         }))
         .allow_methods([
             axum::http::Method::GET,
@@ -115,13 +107,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route("/ws", get(ws::ws_handler));
 
-    // Resolve web dist directory
-    let candidate_paths = [
-        Path::new("C:\\PulseBridge\\pulsebridge-web\\dist").to_path_buf(),
-        Path::new("pulsebridge-web").join("dist"),
-        Path::new("..").join("pulsebridge-web").join("dist"),
-        Path::new("dist").to_path_buf(),
-    ];
+    // Resolve web dist directory dynamically
+    let mut candidate_paths: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(env_dist) = std::env::var("PULSEBRIDGE_WEB_DIST") {
+        let trimmed = env_dist.trim();
+        if !trimmed.is_empty() {
+            candidate_paths.push(std::path::PathBuf::from(trimmed));
+        }
+    }
+    candidate_paths.push(
+        workspace::default_workspace_root()
+            .join("pulsebridge-web")
+            .join("dist"),
+    );
+    candidate_paths.push(Path::new("pulsebridge-web").join("dist"));
+    candidate_paths.push(Path::new("..").join("pulsebridge-web").join("dist"));
+    candidate_paths.push(Path::new("dist").to_path_buf());
+    if let Ok(exe_path) = std::env::current_exe() {
+        for ancestor in exe_path.ancestors().skip(1).take(4) {
+            candidate_paths.push(ancestor.join("pulsebridge-web").join("dist"));
+        }
+    }
 
     let found_dist = candidate_paths.into_iter().find(|p| p.exists() && p.is_dir());
 
@@ -151,9 +157,67 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!("PulseBridge Server listening on http://0.0.0.0:{}", port);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await?;
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+            auth::cleanup_persisted_tokens();
+        })
+        .await?;
 
+    auth::cleanup_persisted_tokens();
     Ok(())
+}
+
+fn is_origin_allowed(origin_str: &str, auth: &AuthManager) -> bool {
+    if origin_str.is_empty() || origin_str.eq_ignore_ascii_case("null") {
+        return false;
+    }
+    let uri: axum::http::Uri = match origin_str.parse() {
+        Ok(u) => u,
+        Err(_) => return false,
+    };
+    let scheme = match uri.scheme_str() {
+        Some(s) if s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https") => s.to_ascii_lowercase(),
+        _ => return false,
+    };
+    if uri.query().is_some() || (!uri.path().is_empty() && uri.path() != "/") {
+        return false;
+    }
+    let authority = match uri.authority() {
+        Some(a) => a,
+        None => return false,
+    };
+    if authority.as_str().contains('@') {
+        return false;
+    }
+    let host = authority.host();
+    if host.is_empty() {
+        return false;
+    }
+
+    if host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "[::1]" {
+        return true;
+    }
+
+    let lan_ip = auth.get_lan_ip();
+    if !lan_ip.is_empty() && host == lan_ip {
+        return true;
+    }
+
+    if let Some(tunnel_url) = auth.get_tunnel_url() {
+        if let Ok(tunnel_uri) = tunnel_url.trim().parse::<axum::http::Uri>() {
+            if let (Some(t_scheme), Some(t_host)) = (tunnel_uri.scheme_str(), tunnel_uri.host()) {
+                if t_scheme.eq_ignore_ascii_case(&scheme) && t_host.eq_ignore_ascii_case(host) {
+                    if let Some(t_port) = tunnel_uri.port_u16() {
+                        return uri.port_u16() == Some(t_port);
+                    }
+                    return uri.port_u16().is_none();
+                }
+            }
+        }
+    }
+
+    false
 }
 
 fn parse_arg(args: &[String], flag: &str) -> Option<String> {
@@ -190,12 +254,36 @@ async fn welcome_page() -> Html<String> {
     <div class="badge">● PulseBridge Rust Core Online</div>
     <h1>Universal AI IDE Companion</h1>
     <p>The high-performance Rust telemetry bridge is active and monitoring <strong>Antigravity, Cursor, and VS Code</strong>.</p>
-    <div class="qr-container">
-      <img src="/api/auth/qr" alt="Scan to pair on phone">
-    </div>
-    <p>Scan the QR code on your mobile device to open the dashboard, or connect the React frontend.</p>
+    <p>Use the pairing QR code printed in your local terminal or build <code>pulsebridge-web</code> to launch the dashboard.</p>
     <p>REST API: <code>/api/status</code> | WebSocket: <code>/ws</code></p>
   </div>
 </body>
 </html>"#.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_strict_cors_origin_validation() {
+        let auth = AuthManager::new(
+            8080,
+            Some("123456".to_string()),
+            Some("https://active-bridge-demo.trycloudflare.com".to_string()),
+        );
+
+        assert!(is_origin_allowed("http://localhost:8080", &auth));
+        assert!(is_origin_allowed("http://localhost:5173", &auth));
+        assert!(is_origin_allowed("http://127.0.0.1:8080", &auth));
+        assert!(is_origin_allowed("https://active-bridge-demo.trycloudflare.com", &auth));
+
+        // Spoofed prefixes, userinfo, arbitrary tunnels, and external domains must be rejected
+        assert!(!is_origin_allowed("http://localhost.evil.com", &auth));
+        assert!(!is_origin_allowed("http://127.0.0.1.attacker.com", &auth));
+        assert!(!is_origin_allowed("http://localhost@evil.com", &auth));
+        assert!(!is_origin_allowed("https://evil-tunnel.trycloudflare.com", &auth));
+        assert!(!is_origin_allowed("https://evil.com", &auth));
+        assert!(!is_origin_allowed("null", &auth));
+    }
 }

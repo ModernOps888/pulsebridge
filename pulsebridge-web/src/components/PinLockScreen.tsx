@@ -64,7 +64,7 @@ export function PinLockScreen({ onUnlock, error }: PinLockScreenProps) {
           PulseBridge
         </h1>
         <p className="text-xs text-emerald-400/90 mt-1 flex items-center gap-1 font-mono tracking-wide">
-          <Sparkles className="w-3 h-3 text-amber-400" /> AURIC & EMERALD AI COMPANION
+          <Sparkles className="w-3 h-3 text-amber-400" /> REMOTE AI IDE COMPANION
         </p>
         <p className="text-xs text-gray-400 mt-6 text-center leading-relaxed">
           Enter your 6-digit session PIN from your host computer terminal or scan the pairing QR code.
@@ -134,7 +134,7 @@ export function PinLockScreen({ onUnlock, error }: PinLockScreenProps) {
 
       {/* Footer Info */}
       <div className="text-center text-[11px] text-emerald-500/60 pb-2 font-mono">
-        SecOps Protected • Zero Trust Local Mutex
+        PIN & Token Protected • Local Workstation Bridge
       </div>
     </div>
   )

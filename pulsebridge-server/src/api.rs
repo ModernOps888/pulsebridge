@@ -44,17 +44,7 @@ pub async fn login_handler(
 ) -> impl IntoResponse {
     // Key rate limiter on physical socket peer IP to prevent spoofing.
     // Only inspect CF-Connecting-IP / X-Forwarded-For if connection is from local proxy (loopback).
-    let client_ip = if addr.ip().is_loopback() {
-        headers
-            .get("cf-connecting-ip")
-            .or_else(|| headers.get("x-forwarded-for"))
-            .and_then(|h| h.to_str().ok())
-            .and_then(|s| s.split(',').next())
-            .map(|s| s.trim().to_string())
-            .unwrap_or_else(|| addr.ip().to_string())
-    } else {
-        addr.ip().to_string()
-    };
+    let client_ip = crate::auth::extract_client_ip(addr, &headers);
 
     match state.auth().verify_pin_and_issue_token(&client_ip, &payload.pin) {
         Ok(token) => (
@@ -78,23 +68,27 @@ pub async fn login_handler(
 #[derive(Debug, Deserialize)]
 pub struct QrCodeQuery {
     pub mode: Option<String>,
+    pub token: Option<String>,
 }
 
 pub async fn qr_code_handler(
     State(state): State<SharedState>,
+    headers: HeaderMap,
     Query(query): Query<QrCodeQuery>,
-) -> impl IntoResponse {
+) -> Result<impl IntoResponse, StatusCode> {
+    verify_auth(&state, &headers, query.token.as_deref())?;
+
     match state.auth().get_qr_svg(query.mode.as_deref()) {
-        Ok(svg) => (
+        Ok(svg) => Ok((
             StatusCode::OK,
             [(header::CONTENT_TYPE, "image/svg+xml")],
             svg,
-        ),
-        Err(err) => (
+        )),
+        Err(err) => Ok((
             StatusCode::INTERNAL_SERVER_ERROR,
             [(header::CONTENT_TYPE, "text/plain")],
             format!("Error generating QR: {err}"),
-        ),
+        )),
     }
 }
 
@@ -128,6 +122,9 @@ pub async fn chat_steps_handler(
 
     if let Some(ref cid) = query.conversation_id {
         if !cid.trim().is_empty() && !cid.eq_ignore_ascii_case("ALL") {
+            if !crate::workspace::is_valid_conv_id(cid) {
+                return Err(StatusCode::BAD_REQUEST);
+            }
             let is_workspace_id = cid.starts_with("project-")
                 || cid.starts_with("cursor-")
                 || cid.starts_with("vscode-")
@@ -236,18 +233,20 @@ pub async fn project_structure_handler(
 ) -> Result<Json<crate::models::ProjectStructureResponse>, StatusCode> {
     verify_auth(&state, &headers, query.token.as_deref())?;
 
-    let req_project = query.project.as_deref().or(query.path.as_deref()).unwrap_or("PulseBridge");
-    let resolved_from_state = state
-        .resolve_project_by_id(req_project)
-        .and_then(|p| p.project_path)
-        .map(std::path::PathBuf::from)
-        .filter(|p| p.exists() && p.is_dir());
+    let req_project = query
+        .project
+        .as_deref()
+        .or(query.path.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
-    let target_dir = resolved_from_state.unwrap_or_else(|| resolve_project_directory(req_project));
+    let target_dir = resolve_sandboxed_project_directory(&state, req_project)
+        .ok_or(StatusCode::FORBIDDEN)?;
+
     let proj_name = target_dir
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| req_project.to_string());
+        .unwrap_or_else(|| req_project.unwrap_or("Workspace").to_string());
     let root_path_str = target_dir.to_string_lossy().to_string();
 
     let max_depth = query.depth.unwrap_or(2).min(3);
@@ -260,34 +259,51 @@ pub async fn project_structure_handler(
     }))
 }
 
-fn resolve_project_directory(input: &str) -> std::path::PathBuf {
-    let p = std::path::Path::new(input);
-    if p.is_absolute() && p.exists() && p.is_dir() {
-        return p.to_path_buf();
-    }
+fn resolve_sandboxed_project_directory(
+    state: &SharedState,
+    input: Option<&str>,
+) -> Option<std::path::PathBuf> {
+    let roots = crate::workspace::approved_workspace_roots(Some(state));
+    let Some(req) = input else {
+        let def = crate::workspace::default_workspace_root();
+        return crate::workspace::is_path_within_approved_roots(&def, &roots);
+    };
 
-    // Try relative to C:\
-    let c_path = std::path::Path::new("C:\\").join(input);
-    if c_path.exists() && c_path.is_dir() {
-        return c_path;
-    }
-
-    // Check case-insensitive match in C:\
-    if let Ok(entries) = std::fs::read_dir("C:\\") {
-        for entry in entries.flatten() {
-            if let Ok(file_type) = entry.file_type() {
-                if file_type.is_dir() {
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    if name.eq_ignore_ascii_case(input) {
-                        return entry.path();
-                    }
-                }
+    // 1. Check registered project by ID or name
+    if let Some(proj) = state.resolve_project_by_id(req) {
+        if let Some(ref proj_path) = proj.project_path {
+            if let Some(valid) =
+                crate::workspace::is_path_within_approved_roots(std::path::Path::new(proj_path), &roots)
+            {
+                return Some(valid);
             }
         }
     }
 
-    // Fallback to C:\PulseBridge
-    std::path::PathBuf::from("C:\\PulseBridge")
+    // 2. Direct path check (must canonicalize inside approved workspace roots)
+    let p = std::path::Path::new(req);
+    if p.is_absolute() {
+        return crate::workspace::is_path_within_approved_roots(p, &roots);
+    }
+
+    // 3. Match by approved root folder name (case-insensitive)
+    for root in &roots {
+        if let Some(name) = root.file_name().and_then(|n| n.to_str()) {
+            if name.eq_ignore_ascii_case(req) {
+                return Some(root.clone());
+            }
+        }
+    }
+
+    // 4. Relative subdirectory inside approved roots (sandbox prevents '..' escape)
+    for root in &roots {
+        let candidate = root.join(req);
+        if let Some(valid) = crate::workspace::is_path_within_approved_roots(&candidate, &roots) {
+            return Some(valid);
+        }
+    }
+
+    None
 }
 
 fn scan_directory_tree(
@@ -315,13 +331,28 @@ fn scan_directory_tree(
     let mut file_items = Vec::new();
 
     for entry in read_res.flatten() {
+        let ft = match entry.file_type() {
+            Ok(ft) => ft,
+            Err(_) => continue,
+        };
+        if ft.is_symlink() {
+            continue;
+        }
         let name = entry.file_name().to_string_lossy().to_string();
         if name.starts_with('.') || ignored_names.iter().any(|&ign| ign.eq_ignore_ascii_case(&name)) {
             continue;
         }
 
         let full_path = entry.path();
-        let is_dir = full_path.is_dir();
+        let is_dir = ft.is_dir();
+        if is_dir {
+            let Some(canon_child) = crate::workspace::canonicalize_normalized(&full_path) else {
+                continue;
+            };
+            if !canon_child.starts_with(root) {
+                continue;
+            }
+        }
         let rel_path = full_path.strip_prefix(root)
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|_| name.clone());
@@ -375,8 +406,13 @@ pub async fn telemetry_handler(
 }
 
 fn load_historical_steps_for_conversation(conv_id: &str, max_age_days: u64) -> Vec<ChatStep> {
-    let user_profile = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\Users\\Default".to_string());
-    let brain_dir = std::path::Path::new(&user_profile)
+    if !crate::workspace::is_valid_conv_id(conv_id) {
+        return Vec::new();
+    }
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .unwrap_or_else(|_| ".".to_string());
+    let brain_dir = std::path::Path::new(&home)
         .join(".gemini")
         .join("antigravity")
         .join("brain");
@@ -507,22 +543,21 @@ pub fn verify_auth(
     headers: &HeaderMap,
     query_token: Option<&str>,
 ) -> Result<(), StatusCode> {
-    // 1. Check query token
-    if let Some(tok) = query_token {
-        if state.auth().is_token_valid(tok) {
-            return Ok(());
-        }
-    }
-
-    // 2. Check Authorization Bearer header
+    // 1. Prefer Authorization Bearer header
     if let Some(auth_val) = headers.get(header::AUTHORIZATION) {
         if let Ok(auth_str) = auth_val.to_str() {
-            if auth_str.starts_with("Bearer ") {
-                let token = &auth_str[7..];
-                if state.auth().is_token_valid(token) {
+            if let Some(token) = auth_str.strip_prefix("Bearer ") {
+                if state.auth().is_token_valid(token.trim()) {
                     return Ok(());
                 }
             }
+        }
+    }
+
+    // 2. Fallback to query token for legacy callers
+    if let Some(tok) = query_token {
+        if state.auth().is_token_valid(tok) {
+            return Ok(());
         }
     }
 

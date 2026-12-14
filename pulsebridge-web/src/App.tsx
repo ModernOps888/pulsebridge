@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { usePulseBridge } from './hooks/usePulseBridge'
 import { PinLockScreen } from './components/PinLockScreen'
 import { Header } from './components/Header'
@@ -46,6 +46,7 @@ export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('tracker')
   const [toastMessage, setToastMessage] = useState<string | null>(null)
   const [lastSeenStepCount, setLastSeenStepCount] = useState<number>(0)
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
     if (activeTab === 'chat' || lastSeenStepCount === 0) {
@@ -53,12 +54,26 @@ export function App() {
     }
   }, [activeTab, chatSteps.length, lastSeenStepCount])
 
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current)
+      }
+    }
+  }, [])
+
   const unreadStepsCount =
     activeTab === 'chat' ? 0 : Math.max(0, chatSteps.length - lastSeenStepCount)
 
   const showToast = (msg: string) => {
     setToastMessage(msg)
-    setTimeout(() => setToastMessage(null), 3500)
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current)
+    }
+    toastTimerRef.current = setTimeout(() => {
+      setToastMessage(null)
+      toastTimerRef.current = null
+    }, 3500)
   }
 
   // If not yet authenticated with PIN / token, show the lock screen

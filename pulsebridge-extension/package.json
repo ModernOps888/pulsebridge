@@ -2,7 +2,7 @@
   "name": "pulsebridge-ide-extension",
   "displayName": "PulseBridge: Remote Phone Companion",
   "description": "Bi-directional bridge connecting Cursor, VS Code, and Visual Studio to your phone companion",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "publisher": "pulsebridge",
   "engines": {
     "vscode": "^1.85.0"
@@ -10,6 +10,16 @@
   "categories": ["Other"],
   "activationEvents": ["onStartupFinished"],
   "main": "./dist/extension.js",
+  "scripts": {
+    "build": "tsc -p ./",
+    "typecheck": "tsc --noEmit -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.9.3"
+  },
   "contributes": {
     "commands": [
       {

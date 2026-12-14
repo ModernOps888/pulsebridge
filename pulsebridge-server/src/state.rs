@@ -75,17 +75,26 @@ impl SharedState {
             ],
         };
 
+        let default_root = crate::workspace::default_workspace_root();
+        let default_name = default_root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("PulseBridge")
+            .to_string();
+        let default_key = format!("project-{}", default_name.to_lowercase());
+
         let mut initial_projects = std::collections::HashMap::new();
-        initial_projects.insert("project-pulsebridge".to_string(), ProjectChatInfo {
-            id: "project-pulsebridge".to_string(),
-            project_name: "PulseBridge".to_string(),
+        initial_projects.insert(default_key.clone(), ProjectChatInfo {
+            id: default_key,
+            project_name: default_name,
             conversation_title: "Universal AI IDE Companion".to_string(),
             ide: IdeSource::Antigravity,
             last_updated: Local::now().to_rfc3339(),
             step_count: 0,
             latest_message_snippet: Some("Monitoring workstation and IDE stream".to_string()),
             status: "active".to_string(),
-            project_path: Some("C:\\PulseBridge".to_string()),
+            project_path: Some(default_root.to_string_lossy().to_string()),
         });
 
         Self {
@@ -191,7 +200,7 @@ impl SharedState {
                     step_count: 0,
                     latest_message_snippet: None,
                     status: "active".to_string(),
-                    project_path: Some(format!("C:\\{}", proj_name)),
+                    project_path: None,
                 });
                 entry.step_count = (step.step_index as usize).max(entry.step_count + 1);
                 entry.last_updated = step.timestamp.clone();

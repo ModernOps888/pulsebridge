@@ -1,37 +1,123 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use axum::http::HeaderMap;
 use parking_lot::RwLock;
 use qrcode::render::unicode;
 use qrcode::QrCode;
 use uuid::Uuid;
 
+const TOKEN_TTL: Duration = Duration::from_secs(24 * 60 * 60); // 24 hours
+const MAX_ACTIVE_TOKENS: usize = 64;
+const LOCKOUT_DURATION: Duration = Duration::from_secs(300); // 5 minutes
+const MAX_FAILED_ATTEMPTS: u32 = 5;
+
 #[derive(Clone)]
 pub struct AuthManager {
     pin: String,
     secret_token: String,
-    authorized_tokens: Arc<RwLock<HashSet<String>>>,
+    authorized_tokens: Arc<RwLock<HashMap<String, Instant>>>,
     failed_attempts: Arc<RwLock<HashMap<String, (u32, Instant)>>>,
+    ws_failed_attempts: Arc<RwLock<HashMap<String, (u32, Instant)>>>,
     lan_ip: String,
     port: u16,
     tunnel_url: Arc<RwLock<Option<String>>>,
 }
 
-fn load_persisted_tokens() -> HashSet<String> {
-    let path = std::env::temp_dir().join("pulsebridge_tokens.json");
-    if let Ok(data) = std::fs::read_to_string(&path) {
-        if let Ok(tokens) = serde_json::from_str::<HashSet<String>>(&data) {
-            return tokens;
-        }
-    }
-    HashSet::new()
+fn token_file_path() -> PathBuf {
+    std::env::temp_dir().join("pulsebridge_tokens.json")
 }
 
-fn save_persisted_tokens(tokens: &HashSet<String>) {
-    let path = std::env::temp_dir().join("pulsebridge_tokens.json");
-    if let Ok(json) = serde_json::to_string(tokens) {
-        let _ = std::fs::write(path, json);
+/// Extracts the physical TCP peer IP, honoring forwarded headers only when the peer is loopback.
+pub fn extract_client_ip(addr: SocketAddr, headers: &HeaderMap) -> String {
+    if addr.ip().is_loopback() {
+        headers
+            .get("cf-connecting-ip")
+            .or_else(|| headers.get("x-forwarded-for"))
+            .and_then(|h| h.to_str().ok())
+            .and_then(|s| s.split(',').next())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| addr.ip().to_string())
+    } else {
+        addr.ip().to_string()
     }
+}
+
+fn restrict_token_file_permissions(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Ok(user) = std::env::var("USERNAME") {
+            let trimmed = user.trim();
+            if !trimmed.is_empty() {
+                let grant = format!("{trimmed}:(R,W)");
+                let _ = std::process::Command::new("icacls")
+                    .arg(path)
+                    .args(["/inheritance:r", "/grant:r", &grant])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            }
+        }
+    }
+}
+
+fn save_persisted_tokens(tokens: &HashMap<String, Instant>) {
+    if cfg!(test) {
+        return;
+    }
+    let path = token_file_path();
+    let now = Instant::now();
+    let active: Vec<&String> = tokens
+        .iter()
+        .filter(|(_, exp)| **exp > now)
+        .map(|(tok, _)| tok)
+        .collect();
+    if let Ok(json) = serde_json::to_string(&active) {
+        let is_new = !path.exists();
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&path)
+            {
+                let _ = f.write_all(json.as_bytes());
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            if std::fs::write(&path, json).is_ok() && is_new {
+                restrict_token_file_permissions(&path);
+            } else if is_new {
+                restrict_token_file_permissions(&path);
+            } else {
+                restrict_token_file_permissions(&path);
+            }
+        }
+    }
+}
+
+pub fn cleanup_persisted_tokens() {
+    if cfg!(test) {
+        return;
+    }
+    let path = token_file_path();
+    let _ = std::fs::remove_file(path);
 }
 
 #[allow(dead_code)]
@@ -50,8 +136,10 @@ impl AuthManager {
             .map(|ip| ip.to_string())
             .unwrap_or_else(|_| "127.0.0.1".to_string());
 
-        let mut auth_tokens = load_persisted_tokens();
-        auth_tokens.insert(secret_token.clone());
+        // Single-session cleanup: start with a clean in-memory map for this server instance
+        // instead of inheriting stale tokens from previous sessions.
+        let mut auth_tokens = HashMap::new();
+        auth_tokens.insert(secret_token.clone(), Instant::now() + TOKEN_TTL);
         save_persisted_tokens(&auth_tokens);
 
         Self {
@@ -59,6 +147,7 @@ impl AuthManager {
             secret_token,
             authorized_tokens: Arc::new(RwLock::new(auth_tokens)),
             failed_attempts: Arc::new(RwLock::new(HashMap::new())),
+            ws_failed_attempts: Arc::new(RwLock::new(HashMap::new())),
             lan_ip,
             port,
             tunnel_url: Arc::new(RwLock::new(tunnel_url)),
@@ -143,18 +232,17 @@ impl AuthManager {
 
     pub fn verify_pin_and_issue_token(&self, client_ip: &str, entered_pin: &str) -> Result<String, String> {
         let now = Instant::now();
-        let lockout_duration = Duration::from_secs(300); // 5 minutes lockout
 
         // 1. Check brute force status for this client IP
         {
             let mut attempts = self.failed_attempts.write();
             if attempts.len() > 100 {
-                attempts.retain(|_, (_, last_time)| now.duration_since(*last_time) < lockout_duration);
+                attempts.retain(|_, (_, last_time)| now.duration_since(*last_time) < LOCKOUT_DURATION);
             }
             if let Some((count, last_time)) = attempts.get(client_ip) {
-                if *count >= 5 {
-                    if now.duration_since(*last_time) < lockout_duration {
-                        let remaining = (lockout_duration - now.duration_since(*last_time)).as_secs();
+                if *count >= MAX_FAILED_ATTEMPTS {
+                    if now.duration_since(*last_time) < LOCKOUT_DURATION {
+                        let remaining = (LOCKOUT_DURATION - now.duration_since(*last_time)).as_secs();
                         return Err(format!("Too many failed PIN attempts. Locked out for {remaining}s"));
                     } else {
                         // Lockout expired, reset counter
@@ -173,7 +261,19 @@ impl AuthManager {
             let new_token = Uuid::new_v4().to_string();
             let snapshot = {
                 let mut tokens = self.authorized_tokens.write();
-                tokens.insert(new_token.clone());
+                tokens.retain(|_, exp| *exp > now);
+                if tokens.len() >= MAX_ACTIVE_TOKENS {
+                    // Evict oldest non-primary token if cap reached
+                    if let Some(oldest_key) = tokens
+                        .iter()
+                        .filter(|(k, _)| *k != &self.secret_token)
+                        .min_by_key(|(_, exp)| *exp)
+                        .map(|(k, _)| k.clone())
+                    {
+                        tokens.remove(&oldest_key);
+                    }
+                }
+                tokens.insert(new_token.clone(), now + TOKEN_TTL);
                 tokens.clone()
             };
             save_persisted_tokens(&snapshot);
@@ -184,7 +284,7 @@ impl AuthManager {
             let entry = attempts.entry(client_ip.to_string()).or_insert((0, now));
             entry.0 += 1;
             entry.1 = now;
-            let remaining_tries = 5u32.saturating_sub(entry.0);
+            let remaining_tries = MAX_FAILED_ATTEMPTS.saturating_sub(entry.0);
             if remaining_tries == 0 {
                 Err("Maximum PIN attempts exceeded. Client locked out for 5 minutes.".to_string())
             } else {
@@ -193,11 +293,52 @@ impl AuthManager {
         }
     }
 
+    pub fn verify_ws_token(&self, client_ip: &str, token: &str) -> Result<(), String> {
+        let now = Instant::now();
+        {
+            let mut attempts = self.ws_failed_attempts.write();
+            if attempts.len() > 100 {
+                attempts.retain(|_, (_, last_time)| now.duration_since(*last_time) < LOCKOUT_DURATION);
+            }
+            if let Some((count, last_time)) = attempts.get(client_ip) {
+                if *count >= MAX_FAILED_ATTEMPTS {
+                    if now.duration_since(*last_time) < LOCKOUT_DURATION {
+                        let remaining = (LOCKOUT_DURATION - now.duration_since(*last_time)).as_secs();
+                        return Err(format!("Too many failed WebSocket auth attempts. Locked out for {remaining}s"));
+                    } else {
+                        attempts.remove(client_ip);
+                    }
+                }
+            }
+        }
+
+        if self.is_token_valid(token) {
+            self.ws_failed_attempts.write().remove(client_ip);
+            Ok(())
+        } else {
+            let mut attempts = self.ws_failed_attempts.write();
+            let entry = attempts.entry(client_ip.to_string()).or_insert((0, now));
+            entry.0 += 1;
+            entry.1 = now;
+            let remaining_tries = MAX_FAILED_ATTEMPTS.saturating_sub(entry.0);
+            if remaining_tries == 0 {
+                Err("Maximum WebSocket auth attempts exceeded. Client locked out for 5 minutes.".to_string())
+            } else {
+                Err(format!("Invalid authentication token ({remaining_tries} attempts remaining)"))
+            }
+        }
+    }
+
     pub fn is_token_valid(&self, token: &str) -> bool {
         if token.is_empty() {
             return false;
         }
-        self.authorized_tokens.read().contains(token)
+        let now = Instant::now();
+        let tokens = self.authorized_tokens.read();
+        match tokens.get(token) {
+            Some(exp) => *exp > now,
+            None => false,
+        }
     }
 
     pub fn get_qr_svg(&self, mode: Option<&str>) -> Result<String, String> {
@@ -275,6 +416,33 @@ mod tests {
         assert!(auth.is_token_valid(&token));
         assert!(!auth.is_token_valid("fake-token"));
         assert!(!auth.is_token_valid(""));
+    }
+
+    #[test]
+    fn test_ws_rate_limiter_lockout_enforcement() {
+        let auth = AuthManager::new(8080, Some("998877".to_string()), None);
+        let attacker_ip = "203.0.113.77";
+
+        for attempt in 1..=4 {
+            let res = auth.verify_ws_token(attacker_ip, "invalid-ws-token");
+            assert!(res.is_err());
+            let msg = res.unwrap_err();
+            let expected = 5 - attempt;
+            assert!(msg.contains(&format!("{expected} attempts remaining")), "Got: {msg}");
+        }
+
+        let res5 = auth.verify_ws_token(attacker_ip, "invalid-ws-token");
+        assert!(res5.is_err());
+        assert!(res5.unwrap_err().contains("locked out for 5 minutes"));
+
+        // Even a valid token is blocked for the locked-out IP
+        let valid_tok = auth.verify_pin_and_issue_token("203.0.113.88", "998877").unwrap();
+        let locked = auth.verify_ws_token(attacker_ip, &valid_tok);
+        assert!(locked.is_err());
+        assert!(locked.unwrap_err().contains("Locked out for"));
+
+        // Other IP still succeeds
+        assert!(auth.verify_ws_token("203.0.113.88", &valid_tok).is_ok());
     }
 }
 

@@ -29,8 +29,10 @@ pub struct AntigravityWatcher {
 
 impl AntigravityWatcher {
     pub fn new() -> Self {
-        let user_profile = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\Users\\Default".to_string());
-        let base_brain_dir = Path::new(&user_profile)
+        let home = std::env::var("USERPROFILE")
+            .or_else(|_| std::env::var("HOME"))
+            .unwrap_or_else(|_| ".".to_string());
+        let base_brain_dir = Path::new(&home)
             .join(".gemini")
             .join("antigravity")
             .join("brain");
@@ -165,36 +167,75 @@ impl AntigravityWatcher {
     }
 
     pub fn discover_live_projects() -> Vec<(String, String, SystemTime)> {
-        let mut projects = Vec::new();
+        let mut projects: Vec<(String, String, SystemTime)> = Vec::new();
         let ignored = [
             "$recycle.bin", "windows", "program files", "program files (x86)",
             "programdata", "perflogs", "inetpub", "msys64", "users", "temp",
-            "intel", "xboxgames", "documents and settings", "recovery", "system volume information"
+            "intel", "xboxgames", "documents and settings", "recovery", "system volume information",
+            "node_modules", "target", "dist"
         ];
 
         let now = SystemTime::now();
         let max_age_secs = 30 * 24 * 3600;
         let cutoff = now.checked_sub(std::time::Duration::from_secs(max_age_secs)).unwrap_or(SystemTime::UNIX_EPOCH);
 
-        if let Ok(entries) = fs::read_dir("C:\\") {
-            for entry in entries.flatten() {
-                if let Ok(ft) = entry.file_type() {
-                    if ft.is_dir() {
-                        let name = entry.file_name().to_string_lossy().to_string();
-                        if !name.starts_with('.') && !ignored.iter().any(|&ign| ign.eq_ignore_ascii_case(&name)) {
-                            let path = entry.path();
-                            let mut mod_time = path.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
-                            if mod_time < cutoff {
-                                // Check .git/HEAD or .git/index mtime on NTFS where root folder mtime does not update on child edits
-                                let git_index = path.join(".git").join("index");
-                                if let Ok(gm) = git_index.metadata().and_then(|m| m.modified()) {
-                                    if gm > mod_time {
-                                        mod_time = gm;
+        let default_root = crate::workspace::default_workspace_root();
+        let configured_roots = crate::workspace::configured_workspace_roots();
+
+        let dir_mtime = |p: &Path| -> SystemTime {
+            let mut mod_time = p.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+            if mod_time < cutoff {
+                let git_index = p.join(".git").join("index");
+                if let Ok(gm) = git_index.metadata().and_then(|m| m.modified()) {
+                    if gm > mod_time {
+                        mod_time = gm;
+                    }
+                }
+            }
+            mod_time
+        };
+
+        let is_project_dir = |p: &Path| -> bool {
+            p.join(".git").exists()
+                || p.join("Cargo.toml").exists()
+                || p.join("package.json").exists()
+                || p.join("pyproject.toml").exists()
+        };
+
+        for root in configured_roots {
+            if root.parent().is_none() {
+                continue;
+            }
+            if root == default_root || is_project_dir(&root) {
+                let name = root
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("Workspace")
+                    .to_string();
+                let path_str = root.to_string_lossy().to_string();
+                let mod_time = dir_mtime(&root);
+                if !projects.iter().any(|(_, existing, _)| existing.eq_ignore_ascii_case(&path_str)) {
+                    projects.push((name, path_str, mod_time));
+                }
+            }
+
+            // If this root is a parent workspace container (via PULSEBRIDGE_WORKSPACE_ROOTS), scan immediate children
+            if root != default_root && !is_project_dir(&root) {
+                if let Ok(entries) = fs::read_dir(&root) {
+                    for entry in entries.flatten() {
+                        if let Ok(ft) = entry.file_type() {
+                            if ft.is_dir() {
+                                let name = entry.file_name().to_string_lossy().to_string();
+                                if !name.starts_with('.') && !ignored.iter().any(|&ign| ign.eq_ignore_ascii_case(&name)) {
+                                    let path = entry.path();
+                                    let mod_time = dir_mtime(&path);
+                                    if mod_time >= cutoff {
+                                        let path_str = path.to_string_lossy().to_string();
+                                        if !projects.iter().any(|(_, existing, _)| existing.eq_ignore_ascii_case(&path_str)) {
+                                            projects.push((name, path_str, mod_time));
+                                        }
                                     }
                                 }
-                            }
-                            if mod_time >= cutoff {
-                                projects.push((name, path.to_string_lossy().to_string(), mod_time));
                             }
                         }
                     }
@@ -202,12 +243,11 @@ impl AntigravityWatcher {
             }
         }
 
-        // Prioritize key projects so they appear first in the catalogue
-        let priority = ["PulseBridge", "Infinity", "Axiom", "Harness", "Marketing", "Clients", "InfinityTrader", "BRain"];
+        let default_root_str = default_root.to_string_lossy().to_string();
         projects.sort_by(|a, b| {
-            let idx_a = priority.iter().position(|&p| p.eq_ignore_ascii_case(&a.0)).unwrap_or(999);
-            let idx_b = priority.iter().position(|&p| p.eq_ignore_ascii_case(&b.0)).unwrap_or(999);
-            idx_a.cmp(&idx_b).then_with(|| b.2.cmp(&a.2))
+            let a_is_default = a.1.eq_ignore_ascii_case(&default_root_str);
+            let b_is_default = b.1.eq_ignore_ascii_case(&default_root_str);
+            b_is_default.cmp(&a_is_default).then_with(|| b.2.cmp(&a.2))
         });
 
         projects
@@ -435,7 +475,13 @@ impl AntigravityWatcher {
         transcript_path: &Path,
         live_projects: &[(String, String, SystemTime)],
     ) -> (String, String) {
-        let mut project_name = "PulseBridge".to_string();
+        let default_name = crate::workspace::default_workspace_root()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Workspace")
+            .to_string();
+        let mut project_name = default_name;
         let mut conv_title = format!("Session {}", &conv_id[..conv_id.len().min(8)]);
 
         // 1. Check task.md or implementation_plan.md
@@ -469,11 +515,14 @@ impl AntigravityWatcher {
                     let lower = line.to_lowercase();
                     
                     // Match against all known live projects
-                    for (name, _, _) in live_projects {
+                    for (name, proj_path, _) in live_projects {
                         let name_lower = name.to_lowercase();
-                        if lower.contains(&format!("c:\\\\{}", name_lower)) 
-                            || lower.contains(&format!("c:/{}", name_lower))
+                        let path_fwd = proj_path.replace('\\', "/").to_lowercase();
+                        let path_escaped = proj_path.replace('\\', "\\\\").to_lowercase();
+                        if lower.contains(&path_fwd)
+                            || lower.contains(&path_escaped)
                             || lower.contains(&format!("/{}/", name_lower))
+                            || lower.contains(&format!("\\\\{}\\\\", name_lower))
                         {
                             project_name = name.clone();
                             break;

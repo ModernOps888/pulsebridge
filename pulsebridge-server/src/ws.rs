@@ -1,11 +1,13 @@
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        Query, State,
+        ConnectInfo, Query, State,
     },
+    http::{header, HeaderMap},
     response::IntoResponse,
 };
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -27,23 +29,58 @@ pub struct WsQuery {
 pub async fn ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<SharedState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Query(query): Query<WsQuery>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_socket(socket, state, query.token))
+    let client_ip = crate::auth::extract_client_ip(addr, &headers);
+    let bearer_token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .map(|s| s.trim().to_string());
+    let initial_token = bearer_token.or(query.token);
+
+    ws.on_upgrade(move |socket| handle_socket(socket, state, initial_token, client_ip))
 }
 
-async fn handle_socket(socket: WebSocket, state: SharedState, initial_token: Option<String>) {
+async fn handle_socket(
+    socket: WebSocket,
+    state: SharedState,
+    initial_token: Option<String>,
+    client_ip: String,
+) {
     let (mut sender, mut receiver) = socket.split();
 
-    // Check if initial token was provided in query param
+    // Check if initial token was provided in Authorization Bearer header or query param
     let mut is_authenticated = false;
+    let mut initial_auth_err: Option<String> = None;
     if let Some(ref tok) = initial_token {
-        if state.auth().is_token_valid(tok) {
-            is_authenticated = true;
+        match state.auth().verify_ws_token(&client_ip, tok) {
+            Ok(()) => {
+                is_authenticated = true;
+            }
+            Err(err) => {
+                initial_auth_err = Some(err);
+            }
         }
     }
 
     let auth_flag = Arc::new(AtomicBool::new(is_authenticated));
+
+    if let Some(err_msg) = initial_auth_err {
+        let resp = WsServerMessage::AuthResponse {
+            success: false,
+            message: err_msg.clone(),
+        };
+        if let Ok(json_str) = serde_json::to_string(&resp) {
+            let _ = sender.send(Message::Text(json_str)).await;
+        }
+        if err_msg.to_lowercase().contains("locked out") {
+            let _ = sender.send(Message::Close(None)).await;
+            return;
+        }
+    }
 
     // If pre-authenticated via query token, send initial state immediately
     if is_authenticated {
@@ -123,6 +160,7 @@ async fn handle_socket(socket: WebSocket, state: SharedState, initial_token: Opt
     });
 
     // Reader loop: handle incoming messages from mobile client
+    let mut socket_failed_auths: u32 = 0;
     while let Some(Ok(msg)) = receiver.next().await {
         match msg {
             Message::Text(text) => {
@@ -142,31 +180,41 @@ async fn handle_socket(socket: WebSocket, state: SharedState, initial_token: Opt
                 if let Ok(client_msg) = parsed_msg {
                     match client_msg {
                         WsClientMessage::Auth { token } => {
-                            if state_for_reader.auth().is_token_valid(&token) {
-                                let already_authed = is_authenticated;
-                                is_authenticated = true;
-                                auth_flag.store(true, Ordering::Relaxed);
-                                let resp = WsServerMessage::AuthResponse {
-                                    success: true,
-                                    message: "Access granted".to_string(),
-                                };
-                                let _ = ws_out_tx.send(Message::Text(serde_json::to_string(&resp).unwrap()));
-                                if !already_authed {
-                                    let init = WsServerMessage::InitialState {
-                                        task: state_for_reader.get_task_progress(),
-                                        recent_steps: state_for_reader.get_recent_steps(),
-                                        telemetry: state_for_reader.get_telemetry(),
-                                        windows: ScreenCapturer::list_ide_windows(),
-                                        projects: state_for_reader.get_project_chats(),
+                            match state_for_reader.auth().verify_ws_token(&client_ip, &token) {
+                                Ok(()) => {
+                                    socket_failed_auths = 0;
+                                    let already_authed = is_authenticated;
+                                    is_authenticated = true;
+                                    auth_flag.store(true, Ordering::Relaxed);
+                                    let resp = WsServerMessage::AuthResponse {
+                                        success: true,
+                                        message: "Access granted".to_string(),
                                     };
-                                    let _ = ws_out_tx.send(Message::Text(serde_json::to_string(&init).unwrap()));
+                                    let _ = ws_out_tx.send(Message::Text(serde_json::to_string(&resp).unwrap()));
+                                    if !already_authed {
+                                        let init = WsServerMessage::InitialState {
+                                            task: state_for_reader.get_task_progress(),
+                                            recent_steps: state_for_reader.get_recent_steps(),
+                                            telemetry: state_for_reader.get_telemetry(),
+                                            windows: ScreenCapturer::list_ide_windows(),
+                                            projects: state_for_reader.get_project_chats(),
+                                        };
+                                        let _ = ws_out_tx.send(Message::Text(serde_json::to_string(&init).unwrap()));
+                                    }
                                 }
-                            } else {
-                                let resp = WsServerMessage::AuthResponse {
-                                    success: false,
-                                    message: "Invalid authentication token".to_string(),
-                                };
-                                let _ = ws_out_tx.send(Message::Text(serde_json::to_string(&resp).unwrap()));
+                                Err(err_msg) => {
+                                    socket_failed_auths += 1;
+                                    let is_locked = err_msg.to_lowercase().contains("locked out");
+                                    let resp = WsServerMessage::AuthResponse {
+                                        success: false,
+                                        message: err_msg,
+                                    };
+                                    let _ = ws_out_tx.send(Message::Text(serde_json::to_string(&resp).unwrap()));
+                                    if is_locked || socket_failed_auths >= 5 {
+                                        let _ = ws_out_tx.send(Message::Close(None));
+                                        break;
+                                    }
+                                }
                             }
                         }
                         WsClientMessage::Ping => {

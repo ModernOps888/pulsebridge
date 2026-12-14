@@ -3,7 +3,13 @@ import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 
-const BRIDGE_URL = 'http://127.0.0.1:8080'
+function getBridgeUrl(): string {
+  const configured = vscode.workspace.getConfiguration('pulsebridge').get<string>('serverUrl')
+  if (configured && configured.trim()) {
+    return configured.trim().replace(/\/+$/, '')
+  }
+  return (process.env.PULSEBRIDGE_URL || 'http://127.0.0.1:8080').replace(/\/+$/, '')
+}
 
 function getAuthHeaders(): Record<string, string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
@@ -43,7 +49,7 @@ export function activate(context: vscode.ExtensionContext) {
 
   // Register commands
   const openCmd = vscode.commands.registerCommand('pulsebridge.openDashboard', () => {
-    vscode.env.openExternal(vscode.Uri.parse(BRIDGE_URL))
+    vscode.env.openExternal(vscode.Uri.parse(getBridgeUrl()))
   })
   context.subscriptions.push(openCmd)
 
@@ -64,9 +70,9 @@ export function activate(context: vscode.ExtensionContext) {
 
 export function deactivate() {}
 
-async function reportEvent(payload: Record<string, any>) {
+async function reportEvent(payload: Record<string, unknown>) {
   try {
-    await fetch(`${BRIDGE_URL}/api/ingest/event`, {
+    await fetch(`${getBridgeUrl()}/api/ingest/event`, {
       method: 'POST',
       headers: getAuthHeaders(),
       body: JSON.stringify(payload),

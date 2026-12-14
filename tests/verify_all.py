@@ -64,6 +64,9 @@ assert_test("Unauthenticated POST /api/action/remote_prompt Blocked 401", r_unau
 r_unauth_ingest = requests.post(f"{BASE_URL}/api/ingest/event", json={"event_type": "step"})
 assert_test("Unauthenticated POST /api/ingest/event Blocked 401", r_unauth_ingest.status_code == 401)
 
+r_unauth_qr = requests.get(f"{BASE_URL}/api/auth/qr")
+assert_test("Unauthenticated GET /api/auth/qr Blocked 401", r_unauth_qr.status_code == 401)
+
 # 3. TEST AUTHENTICATION & DYNAMIC TOKEN ISSUANCE
 print("\n[*] Phase 3: Authentication & Token Issuance")
 r = requests.post(f"{BASE_URL}/api/auth/login", json={"pin": PIN})
@@ -207,10 +210,10 @@ steps = data if isinstance(data, list) else data.get("steps", [])
 found = any(s.get("content") == prompt_text for s in steps)
 assert_test("Chat Stream Recorded Prompt Step", found)
 
-# 11. TEST SVG QR CODE GENERATION
-print("\n[*] Phase 11: SVG QR Generation")
-r_qr = requests.get(f"{BASE_URL}/api/auth/qr")
-assert_test("GET /api/auth/qr Status 200", r_qr.status_code == 200)
+# 11. TEST SVG QR CODE GENERATION (AUTHENTICATED)
+print("\n[*] Phase 11: Authenticated SVG QR Generation")
+r_qr = requests.get(f"{BASE_URL}/api/auth/qr", headers={"Authorization": f"Bearer {TOKEN}"})
+assert_test("Authenticated GET /api/auth/qr Status 200", r_qr.status_code == 200)
 assert_test("QR Code Content-Type image/svg+xml", "image/svg+xml" in r_qr.headers.get("content-type", ""))
 assert_test("QR Code SVG XML Valid", "<svg" in r_qr.text and "</svg>" in r_qr.text)
 

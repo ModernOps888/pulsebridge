@@ -38,13 +38,15 @@ def run_tests():
     print("  PULSEBRIDGE ENTERPRISE STRESS & COMPLIANCE TEST SUITE")
     print("=" * 65)
 
-    # 1. Security Headers Check
+    # 1. Security Headers & QR Auth Check
     print("\n[TEST 1] Verifying Security Headers...")
-    code, headers, _ = make_request(f"{BASE_URL}/api/auth/qr")
-    assert code == 200, f"Expected 200, got {code}"
+    code, headers, _ = make_request(f"{BASE_URL}/")
+    assert code == 200, f"Expected 200 on /, got {code}"
     assert "x-content-type-options" in headers and headers["x-content-type-options"] == "nosniff", "Missing X-Content-Type-Options: nosniff"
     assert "x-frame-options" in headers and headers["x-frame-options"] == "DENY", "Missing X-Frame-Options: DENY"
-    print("  [PASS] Security headers (nosniff, DENY) strictly enforced.")
+    qr_code, _, _ = make_request(f"{BASE_URL}/api/auth/qr")
+    assert qr_code == 401, f"Expected 401 on unauthenticated /api/auth/qr, got {qr_code}"
+    print("  [PASS] Security headers (nosniff, DENY) and /api/auth/qr gating strictly enforced.")
 
     # 2. Authentication & Brute Force Lockout Check
     print("\n[TEST 2] Testing SecOps Brute Force Lockout on PIN...")

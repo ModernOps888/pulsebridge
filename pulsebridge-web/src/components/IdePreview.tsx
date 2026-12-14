@@ -107,6 +107,9 @@ export function IdePreview({
   const hTrackRef = useRef<HTMLDivElement | null>(null)
   const vTrackRef = useRef<HTMLDivElement | null>(null)
   const minimapRef = useRef<HTMLDivElement | null>(null)
+  const trackDragCleanupRef = useRef<(() => void) | null>(null)
+  const directBlobUrlRef = useRef<string | null>(null)
+  const fetchAbortRef = useRef<AbortController | null>(null)
 
   // Smart gesture tracking: differentiates between a quick tap (click) and touch drag/swipe (remote wheel scroll / pan)
   const pointerStateRef = useRef<{
@@ -135,16 +138,70 @@ export function IdePreview({
     lastScrollTime: 0,
   })
 
-  const fetchSnapshot = useCallback(() => {
+  const fetchSnapshot = useCallback(async () => {
+    const authToken = token || localStorage.getItem('pulsebridge_token') || ''
+    if (!authToken) {
+      onRequestSnapshot(selectedWindowId, streamQuality)
+      return
+    }
+
+    if (fetchAbortRef.current) {
+      fetchAbortRef.current.abort()
+    }
+    const controller = new AbortController()
+    fetchAbortRef.current = controller
+
     setLoading(true)
     const timestamp = Date.now()
     const winParam = selectedWindowId ? `&window_id=${selectedWindowId}` : ''
-    const tokParam = token ? `?token=${encodeURIComponent(token)}` : '?token='
-    const url = `/api/preview/frame${tokParam}${winParam}&quality=${streamQuality}&_t=${timestamp}`
-    setDirectImageUrl(url)
-    setLastRefreshedAt(new Date().toLocaleTimeString())
-    setTimeout(() => setLoading(false), 250)
-  }, [selectedWindowId, streamQuality, token])
+    const url = `/api/preview/frame?quality=${streamQuality}${winParam}&_t=${timestamp}`
+
+    try {
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${authToken}` },
+        cache: 'no-store',
+        signal: controller.signal,
+      })
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`)
+      }
+      const blob = await res.blob()
+      const objectUrl = URL.createObjectURL(blob)
+      if (directBlobUrlRef.current) {
+        URL.revokeObjectURL(directBlobUrlRef.current)
+      }
+      directBlobUrlRef.current = objectUrl
+      setDirectImageUrl(objectUrl)
+      setLastRefreshedAt(new Date().toLocaleTimeString())
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        if (directBlobUrlRef.current) {
+          URL.revokeObjectURL(directBlobUrlRef.current)
+          directBlobUrlRef.current = null
+        }
+        setDirectImageUrl('')
+        onRequestSnapshot(selectedWindowId, streamQuality)
+      }
+    } finally {
+      setLoading(false)
+    }
+  }, [selectedWindowId, streamQuality, token, onRequestSnapshot])
+
+  useEffect(() => {
+    return () => {
+      if (fetchAbortRef.current) {
+        fetchAbortRef.current.abort()
+      }
+      if (directBlobUrlRef.current) {
+        URL.revokeObjectURL(directBlobUrlRef.current)
+        directBlobUrlRef.current = null
+      }
+      if (trackDragCleanupRef.current) {
+        trackDragCleanupRef.current()
+        trackDragCleanupRef.current = null
+      }
+    }
+  }, [])
 
   useEffect(() => {
     fetchSnapshot()
@@ -446,6 +503,7 @@ export function IdePreview({
   // Interactive Horizontal Gilded Scroll Track Pointer Drag
   const handleHTrackPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!hTrackRef.current || !viewportRef.current) return
+    trackDragCleanupRef.current?.()
     const rect = hTrackRef.current.getBoundingClientRect()
     const clickX = e.clientX - rect.left
     const ratio = Math.max(0, Math.min(1, clickX / rect.width))
@@ -457,18 +515,25 @@ export function IdePreview({
       scrollToRatio(moveRatio, undefined, false)
     }
 
-    const onPointerUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onPointerMove)
-      window.removeEventListener('pointerup', onPointerUp)
+      window.removeEventListener('pointerup', cleanup)
+      window.removeEventListener('pointercancel', cleanup)
+      if (trackDragCleanupRef.current === cleanup) {
+        trackDragCleanupRef.current = null
+      }
     }
 
+    trackDragCleanupRef.current = cleanup
     window.addEventListener('pointermove', onPointerMove)
-    window.addEventListener('pointerup', onPointerUp)
+    window.addEventListener('pointerup', cleanup)
+    window.addEventListener('pointercancel', cleanup)
   }
 
   // Interactive Vertical Gilded Scroll Track Pointer Drag
   const handleVTrackPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!vTrackRef.current || !viewportRef.current) return
+    trackDragCleanupRef.current?.()
     const rect = vTrackRef.current.getBoundingClientRect()
     const clickY = e.clientY - rect.top
     const ratio = Math.max(0, Math.min(1, clickY / rect.height))
@@ -480,18 +545,25 @@ export function IdePreview({
       scrollToRatio(undefined, moveRatio, false)
     }
 
-    const onPointerUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onPointerMove)
-      window.removeEventListener('pointerup', onPointerUp)
+      window.removeEventListener('pointerup', cleanup)
+      window.removeEventListener('pointercancel', cleanup)
+      if (trackDragCleanupRef.current === cleanup) {
+        trackDragCleanupRef.current = null
+      }
     }
 
+    trackDragCleanupRef.current = cleanup
     window.addEventListener('pointermove', onPointerMove)
-    window.addEventListener('pointerup', onPointerUp)
+    window.addEventListener('pointerup', cleanup)
+    window.addEventListener('pointercancel', cleanup)
   }
 
   // Interactive Mini-Map Spatial Radar Pointer Drag
   const handleMinimapPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!minimapRef.current || !viewportRef.current) return
+    trackDragCleanupRef.current?.()
     const rect = minimapRef.current.getBoundingClientRect()
     const clickX = e.clientX - rect.left
     const clickY = e.clientY - rect.top
@@ -507,13 +579,19 @@ export function IdePreview({
       scrollToRatio(moveRatioX, moveRatioY, false)
     }
 
-    const onPointerUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onPointerMove)
-      window.removeEventListener('pointerup', onPointerUp)
+      window.removeEventListener('pointerup', cleanup)
+      window.removeEventListener('pointercancel', cleanup)
+      if (trackDragCleanupRef.current === cleanup) {
+        trackDragCleanupRef.current = null
+      }
     }
 
+    trackDragCleanupRef.current = cleanup
     window.addEventListener('pointermove', onPointerMove)
-    window.addEventListener('pointerup', onPointerUp)
+    window.addEventListener('pointerup', cleanup)
+    window.addEventListener('pointercancel', cleanup)
   }
 
   // Remote IDE Scroll Trigger (Win32 simulate_scroll)
@@ -649,7 +727,7 @@ export function IdePreview({
               <div className="flex items-center gap-2">
                 <h3 className="text-xs font-bold text-amber-200">Remote IDE Control (Precision View)</h3>
                 {zoomLevel > 1 && (
-                  <span className="text-[9px] font-mono font-bold bg-amber-950/80 border border-amber-500/60 text-amber-300 px-1.5 py-0.2 rounded-md">
+                  <span className="text-[9px] font-mono font-bold bg-amber-950/80 border border-amber-500/60 text-amber-300 px-1.5 py-0.5 rounded-md">
                     Zoom {Math.round(zoomLevel * 100)}%
                   </span>
                 )}
@@ -856,7 +934,10 @@ export function IdePreview({
                   src={directImageUrl || latestFrame || ''}
                   alt="Remote IDE Live Screen"
                   draggable={false}
-                  onError={() => onRequestSnapshot(selectedWindowId, streamQuality)}
+                  onError={() => {
+                    setDirectImageUrl('')
+                    onRequestSnapshot(selectedWindowId, streamQuality)
+                  }}
                   className={`w-full h-auto rounded-lg object-contain shadow-md transition-opacity duration-200 select-none ${
                     interactionMode === 'click' ? 'cursor-crosshair' : 'cursor-grab'
                   }`}
@@ -905,13 +986,13 @@ export function IdePreview({
                 <div
                   ref={vTrackRef}
                   onPointerDown={handleVTrackPointerDown}
-                  className="relative flex-1 w-full my-1 bg-[#0a0f0c] border border-amber-500/40 rounded-full cursor-pointer touch-none flex flex-col justify-start py-0.5 overflow-hidden"
+                  className="relative flex-1 w-full my-1 bg-[#0a0f0c] border border-amber-500/40 rounded-full cursor-pointer touch-none overflow-hidden"
                 >
                   <div
-                    className="w-full rounded-full bg-gradient-to-b from-amber-400 to-yellow-300 shadow-[0_0_12px_rgba(234,179,8,0.85)] border border-white/60 cursor-grab active:cursor-grabbing"
+                    className="absolute left-0.5 right-0.5 rounded-full bg-gradient-to-b from-amber-400 to-yellow-300 shadow-[0_0_12px_rgba(234,179,8,0.85)] border border-white/60 cursor-grab active:cursor-grabbing"
                     style={{
                       height: `${thumbHeightPercent}%`,
-                      marginTop: `${thumbTopPercent}%`,
+                      top: `${thumbTopPercent}%`,
                     }}
                   />
                 </div>

@@ -1,4 +1,5 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
+import { copyToClipboard } from '../utils/clipboard'
 import {
   Send,
   Mic,
@@ -43,8 +44,9 @@ export function RemoteControlDrawer({
   const [actionMode, setActionMode] = useState<
     'inject_window' | 'direct_inbox' | 'launch_project' | 'execute_command'
   >('inject_window')
-  const [projectPath, setProjectPath] = useState('C:\\PulseBridge')
+  const [projectPath, setProjectPath] = useState('')
   const [isRecording, setIsRecording] = useState(false)
+  const recognitionRef = useRef<any>(null)
   const [loading, setLoading] = useState(false)
   const [lastResult, setLastResult] = useState<{ success: boolean; message: string } | null>(null)
 
@@ -62,6 +64,24 @@ export function RemoteControlDrawer({
     }
   }, [activeIde])
 
+  useEffect(() => {
+    if (!projectPath && projects.length > 0) {
+      const firstPath = projects.find((p) => p.project_path)?.project_path
+      if (firstPath) {
+        setProjectPath(firstPath)
+      }
+    }
+  }, [projects, projectPath])
+
+  useEffect(() => {
+    return () => {
+      try {
+        recognitionRef.current?.stop()
+      } catch (_) {}
+      recognitionRef.current = null
+    }
+  }, [])
+
   const toggleSpeechRecognition = () => {
     const SpeechRecognition =
       (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
@@ -71,12 +91,16 @@ export function RemoteControlDrawer({
     }
 
     if (isRecording) {
+      try {
+        recognitionRef.current?.stop()
+      } catch (_) {}
       setIsRecording(false)
       return
     }
 
     try {
       const recognition = new SpeechRecognition()
+      recognitionRef.current = recognition
       recognition.lang = 'en-US'
       recognition.interimResults = false
       recognition.maxAlternatives = 1
@@ -91,16 +115,19 @@ export function RemoteControlDrawer({
       }
 
       recognition.onerror = () => {
+        recognitionRef.current = null
         setIsRecording(false)
       }
 
       recognition.onend = () => {
+        recognitionRef.current = null
         setIsRecording(false)
       }
 
       recognition.start()
     } catch (err) {
       console.error(err)
+      recognitionRef.current = null
       setIsRecording(false)
     }
   }
@@ -228,11 +255,15 @@ export function RemoteControlDrawer({
     }
   }
 
-  const handleCopyLocal = () => {
+  const handleCopyLocal = async () => {
     if (clipboardText) {
-      navigator.clipboard.writeText(clipboardText)
-      setClipboardCopied(true)
-      setTimeout(() => setClipboardCopied(false), 2000)
+      const ok = await copyToClipboard(clipboardText)
+      if (ok) {
+        setClipboardCopied(true)
+        setTimeout(() => setClipboardCopied(false), 2000)
+      } else {
+        onAlert('Clipboard copy unavailable on this browser context')
+      }
     }
   }
 
@@ -365,7 +396,7 @@ export function RemoteControlDrawer({
             DevOps Quick Runbook (1-Tap PC Shell)
           </span>
           <span className="text-[9.5px] font-mono text-amber-300/90 truncate max-w-[45%]">
-            cwd: {projectPath || 'C:\\PulseBridge'}
+            cwd: {projectPath || 'Auto (Server Workspace)'}
           </span>
         </div>
 
@@ -430,7 +461,7 @@ export function RemoteControlDrawer({
               type="text"
               value={projectPath}
               onChange={(e) => setProjectPath(e.target.value)}
-              placeholder="e.g. C:\PulseBridge or C:\Infinity\frontend"
+              placeholder="Enter workspace directory path..."
               className="w-full bg-[#0d140f] border border-emerald-900/80 rounded-xl px-3 py-2 text-xs text-amber-100 focus:outline-none focus:border-amber-400 font-mono"
             />
           </div>

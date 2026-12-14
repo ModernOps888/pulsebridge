@@ -7,8 +7,6 @@ interface HeaderProps {
   activeIde?: IdeSource
   telemetry: SystemTelemetry | null
   latencyMs?: number | null
-  isSoundEnabled?: boolean
-  onToggleSound?: () => void
   onLock: () => void
   onEmergencyStop: () => void
 }
@@ -78,7 +76,7 @@ export function Header({
             </div>
           )}
 
-          {telemetry?.battery_percent !== undefined && (
+          {telemetry?.battery_percent != null && (
             <div className="flex items-center gap-1 text-[10px] sm:text-[11px] text-amber-300 bg-[#0d140f] px-2 py-0.5 rounded-md border border-emerald-900/80 font-mono">
               {telemetry.is_charging ? (
                 <BatteryCharging className="w-3.5 h-3.5 text-emerald-400 shrink-0" />

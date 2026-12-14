@@ -37,6 +37,7 @@ import type {
   PromptContextOptions,
   ToolCallInfo,
 } from '../types'
+import { copyToClipboard } from '../utils/clipboard'
 
 interface ChatStreamProps {
   steps: ChatStep[]
@@ -193,7 +194,7 @@ function renderInlineMarkdown(text: string): React.ReactNode[] {
       return (
         <span
           key={i}
-          className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-amber-950/50 border border-amber-500/40 text-amber-300 font-mono text-[11px] underline decoration-amber-500/50"
+          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-950/50 border border-amber-500/40 text-amber-300 font-mono text-[11px] underline decoration-amber-500/50"
           title={href}
         >
           {isFileLink && <FileCode className="w-3 h-3 text-amber-400 shrink-0 inline" />}
@@ -208,10 +209,12 @@ function renderInlineMarkdown(text: string): React.ReactNode[] {
 function MarkdownContent({ content }: { content: string }) {
   const [copiedBlock, setCopiedBlock] = useState<number | null>(null)
 
-  const copyCode = (code: string, idx: number) => {
-    navigator.clipboard?.writeText(code)
-    setCopiedBlock(idx)
-    setTimeout(() => setCopiedBlock(null), 1800)
+  const copyCode = async (code: string, idx: number) => {
+    const ok = await copyToClipboard(code)
+    if (ok) {
+      setCopiedBlock(idx)
+      setTimeout(() => setCopiedBlock(null), 1800)
+    }
   }
 
   // Split by fenced code blocks ```lang ... ```
@@ -738,10 +741,12 @@ export function ChatStream({
 
   const [promptSentToast, setPromptSentToast] = useState<string | null>(null)
 
-  const copyText = (text: string, id: string) => {
-    navigator.clipboard?.writeText(text)
-    setCopiedId(id)
-    setTimeout(() => setCopiedId(null), 1800)
+  const copyText = async (text: string, id: string) => {
+    const ok = await copyToClipboard(text)
+    if (ok) {
+      setCopiedId(id)
+      setTimeout(() => setCopiedId(null), 1800)
+    }
   }
 
   const sendContextualPrompt = (text: string) => {
@@ -850,7 +855,7 @@ export function ChatStream({
                   <span className="text-[11px] font-bold text-amber-200 truncate">
                     {activeProjectInfo ? activeProjectInfo.project_name : 'All Active IDE Projects'}
                   </span>
-                  <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-emerald-950 text-emerald-300 border border-emerald-800/60">
+                  <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800/60">
                     {activeProjectInfo ? activeProjectInfo.ide.toUpperCase() : `${projects.length} Chats`}
                   </span>
                 </div>
@@ -1004,7 +1009,7 @@ export function ChatStream({
                 <div>
                   <div className="text-xs font-bold flex items-center gap-1.5">
                     <span>All Projects & Conversations</span>
-                    <span className="text-[9px] font-mono bg-emerald-950 text-emerald-300 px-1.5 py-0.2 rounded">
+                    <span className="text-[9px] font-mono bg-emerald-950 text-emerald-300 px-1.5 py-0.5 rounded">
                       Unified
                     </span>
                   </div>
@@ -1038,7 +1043,7 @@ export function ChatStream({
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex items-center gap-1.5">
                         <span
-                          className={`text-[8px] font-mono font-bold px-1.5 py-0.2 rounded uppercase border ${
+                          className={`text-[8px] font-mono font-bold px-1.5 py-0.5 rounded uppercase border ${
                             proj.ide === 'antigravity'
                               ? 'bg-emerald-950 border-emerald-700 text-emerald-300'
                               : proj.ide === 'cursor'
@@ -1150,7 +1155,7 @@ export function ChatStream({
                         <User className="w-3 h-3 text-black" />
                         <span>YOU</span>
                         {turn.projectName && (
-                          <span className="px-1.5 py-0.2 rounded bg-black/15 text-black text-[9px]">
+                          <span className="px-1.5 py-0.5 rounded bg-black/15 text-black text-[9px]">
                             {turn.projectName}
                           </span>
                         )}
@@ -1315,12 +1320,12 @@ export function ChatStream({
                                           <span className="text-[11px] font-bold text-amber-200 truncate">
                                             {tc.action || tc.tool_name}
                                           </span>
-                                          <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-emerald-950 text-emerald-400 border border-emerald-800/60">
+                                          <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-400 border border-emerald-800/60">
                                             {tc.tool_name}
                                           </span>
                                           {tc.target_file && (
                                             <span
-                                              className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-amber-950/60 border border-amber-500/40 text-amber-300 truncate max-w-[220px]"
+                                              className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-950/60 border border-amber-500/40 text-amber-300 truncate max-w-[220px]"
                                               title={tc.target_file}
                                             >
                                               {formatShortTarget(tc.target_file)}

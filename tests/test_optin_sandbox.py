@@ -66,6 +66,11 @@ injections = [
     ("git status $env:USERPROFILE", "environment variable injection"),
     ("git status > pwned.txt", "output redirect"),
     ("git status < nul", "input redirect"),
+    ("git status $(whoami)", "subshell expansion"),
+    ("git status --upload-pack=evil", "dangerous flag --upload-pack"),
+    ("git status --config=core.sshCommand=calc", "dangerous flag --config"),
+    ("git -c core.editor=calc status", "dangerous flag -c"),
+    ("npm run build --script-shell=powershell", "dangerous flag --script-shell"),
 ]
 
 for cmd, technique in injections:

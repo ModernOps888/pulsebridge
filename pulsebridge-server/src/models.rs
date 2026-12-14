@@ -138,7 +138,9 @@ pub struct SystemTelemetry {
     pub memory_used_mb: u64,
     pub memory_total_mb: u64,
     pub memory_percent: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub battery_percent: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub is_charging: Option<bool>,
     pub lan_ip: String,
     pub server_port: u16,

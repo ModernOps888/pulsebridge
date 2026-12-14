@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import {
   Cpu,
   HardDrive,
@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import type { SystemTelemetry as SystemTelemetryType } from '../types'
 import { hapticLight, hapticSuccess } from '../utils/haptics'
+import { copyToClipboard } from '../utils/clipboard'
 
 interface SystemTelemetryProps {
   telemetry: SystemTelemetryType | null
@@ -22,6 +23,55 @@ interface SystemTelemetryProps {
 export function SystemTelemetry({ telemetry, token }: SystemTelemetryProps) {
   const [showQr, setShowQr] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [qrImageUrl, setQrImageUrl] = useState<string | null>(null)
+  const [qrError, setQrError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!showQr || !token) {
+      setQrImageUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev)
+        return null
+      })
+      setQrError(null)
+      return
+    }
+
+    let cancelled = false
+    let createdUrl: string | null = null
+    setQrError(null)
+
+    fetch('/api/auth/qr', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`)
+        }
+        const svgText = await res.text()
+        const blob = new Blob([svgText], { type: 'image/svg+xml' })
+        createdUrl = URL.createObjectURL(blob)
+        if (!cancelled) {
+          setQrImageUrl((prev) => {
+            if (prev) URL.revokeObjectURL(prev)
+            return createdUrl
+          })
+        } else {
+          URL.revokeObjectURL(createdUrl)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setQrError('Unable to load pairing QR code')
+        }
+      })
+
+    return () => {
+      cancelled = true
+      if (createdUrl) {
+        URL.revokeObjectURL(createdUrl)
+      }
+    }
+  }, [showQr, token])
 
   const formatUptime = (seconds: number) => {
     const d = Math.floor(seconds / (3600 * 24))
@@ -90,13 +140,17 @@ export function SystemTelemetry({ telemetry, token }: SystemTelemetryProps) {
                 Power
               </span>
               <span className="font-bold text-emerald-400 font-mono">
-                {telemetry?.battery_percent !== undefined
+                {telemetry?.battery_percent != null
                   ? `${telemetry.battery_percent}%`
                   : 'A/C Power'}
               </span>
             </div>
             <div className="text-xs font-bold text-emerald-200">
-              {telemetry?.is_charging ? 'Plugged In (Charging)' : 'Running on Battery'}
+              {telemetry?.is_charging == null
+                ? 'Workstation A/C Power'
+                : telemetry.is_charging
+                ? 'Plugged In (Charging)'
+                : 'Running on Battery'}
             </div>
           </div>
 
@@ -142,18 +196,26 @@ export function SystemTelemetry({ telemetry, token }: SystemTelemetryProps) {
 
         {showQr && (
           <div className="flex flex-col items-center p-4 bg-white rounded-2xl animate-fadeIn">
-            <img src="/api/auth/qr" alt="Scan to pair another phone" className="w-48 h-48" />
+            {qrImageUrl ? (
+              <img src={qrImageUrl} alt="Scan to pair another phone" className="w-48 h-48" />
+            ) : (
+              <div className="w-48 h-48 flex items-center justify-center text-xs text-gray-600 font-mono text-center px-3">
+                {qrError || 'Loading QR code...'}
+              </div>
+            )}
             <p className="text-[11px] text-gray-800 mt-2 font-medium text-center">
               Scan this QR code with another mobile camera to connect instantly.
             </p>
             {token && (
               <button
-                onClick={() => {
+                onClick={async () => {
                   hapticSuccess()
                   const directUrl = `${window.location.origin}/?token=${token}`
-                  navigator.clipboard.writeText(directUrl)
-                  setCopied(true)
-                  setTimeout(() => setCopied(false), 2000)
+                  const ok = await copyToClipboard(directUrl)
+                  if (ok) {
+                    setCopied(true)
+                    setTimeout(() => setCopied(false), 2000)
+                  }
                 }}
                 className="mt-3 text-[10px] bg-[#060907] text-amber-400 border border-amber-500/40 px-3 py-1.5 rounded-xl flex items-center gap-1.5 font-bold shadow-sm active:scale-95 transition-all"
               >

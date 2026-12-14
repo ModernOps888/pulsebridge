@@ -17,7 +17,6 @@ export function usePulseBridge() {
   const [isConnected, setIsConnected] = useState<boolean>(false)
   const [authError, setAuthError] = useState<string | null>(null)
   const [latencyMs, setLatencyMs] = useState<number | null>(null)
-  const [isSoundEnabled, setIsSoundEnabled] = useState<boolean>(false)
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission>(() => {
     if (typeof window !== 'undefined' && 'Notification' in window) {
       return Notification.permission
@@ -36,11 +35,6 @@ export function usePulseBridge() {
   const wsRef = useRef<WebSocket | null>(null)
   const reconnectTimeoutRef = useRef<number | null>(null)
   const connectedTokenRef = useRef<string | null>(null)
-
-  const toggleSound = () => {
-    setIsSoundEnabled(false)
-    return false
-  }
 
   const requestNotificationPermission = async (): Promise<boolean> => {
     if (typeof window !== 'undefined' && 'Notification' in window) {
@@ -116,7 +110,7 @@ export function usePulseBridge() {
     connectedTokenRef.current = authToken
     const host = window.location.host
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const wsUrl = `${protocol}//${host}/ws?token=${encodeURIComponent(authToken)}`
+    const wsUrl = `${protocol}//${host}/ws`
 
     const ws = new WebSocket(wsUrl)
     wsRef.current = ws
@@ -586,7 +580,9 @@ export function usePulseBridge() {
     const authToken = token || localStorage.getItem('pulsebridge_token')
     if (!authToken) return
     try {
-      const res = await fetch(`/api/ide/windows?token=${encodeURIComponent(authToken)}`)
+      const res = await fetch('/api/ide/windows', {
+        headers: { Authorization: `Bearer ${authToken}` },
+      })
       if (res.ok) {
         const data = await res.json()
         if (Array.isArray(data)) {
@@ -597,10 +593,12 @@ export function usePulseBridge() {
   }, [token])
 
   const refreshProjects = useCallback(async (days = 30) => {
-    if (!token && !localStorage.getItem('pulsebridge_token')) return
     const authToken = token || localStorage.getItem('pulsebridge_token')
+    if (!authToken) return
     try {
-      const res = await fetch(`/api/chat/projects?days=${days}&token=${encodeURIComponent(authToken || '')}`)
+      const res = await fetch(`/api/chat/projects?days=${days}`, {
+        headers: { Authorization: `Bearer ${authToken}` },
+      })
       if (res.ok) {
         const data = await res.json()
         if (Array.isArray(data)) {
@@ -613,12 +611,15 @@ export function usePulseBridge() {
   // On-demand loader for historical conversation steps (or 'ALL' to reload all steps)
   const loadConversationHistory = useCallback(async (convId: string, days = 30): Promise<ChatStep[]> => {
     const authToken = token || localStorage.getItem('pulsebridge_token')
+    if (!authToken) return []
     try {
       const isAll = !convId || convId === 'ALL'
       const url = isAll
-        ? `/api/chat?days=${days}&token=${encodeURIComponent(authToken || '')}`
-        : `/api/chat?conversation_id=${encodeURIComponent(convId)}&days=${days}&token=${encodeURIComponent(authToken || '')}`
-      const res = await fetch(url)
+        ? `/api/chat?days=${days}`
+        : `/api/chat?conversation_id=${encodeURIComponent(convId)}&days=${days}`
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${authToken}` },
+      })
       if (res.ok) {
         const steps = await res.json()
         if (Array.isArray(steps)) {
@@ -649,8 +650,11 @@ export function usePulseBridge() {
   // Live project folder structure loader
   const fetchProjectStructure = useCallback(async (projectOrPath: string): Promise<ProjectStructureResponse | null> => {
     const authToken = token || localStorage.getItem('pulsebridge_token')
+    if (!authToken) return null
     try {
-      const res = await fetch(`/api/project/structure?project=${encodeURIComponent(projectOrPath)}&token=${encodeURIComponent(authToken || '')}`)
+      const res = await fetch(`/api/project/structure?project=${encodeURIComponent(projectOrPath)}`, {
+        headers: { Authorization: `Bearer ${authToken}` },
+      })
       if (res.ok) {
         return await res.json()
       }
@@ -677,8 +681,6 @@ export function usePulseBridge() {
     latestFrame,
     alerts,
     latencyMs,
-    isSoundEnabled,
-    toggleSound,
     notificationPermission,
     requestNotificationPermission,
     fetchWorkstationClipboard,

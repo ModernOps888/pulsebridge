@@ -40,7 +40,10 @@ if ($staleConns) {
     }
 }
 
-# 2. Verify Frontend Dist exists (Build if missing)
+# 2. Pass resolved API port to Vite dev server proxy
+$env:VITE_API_PORT = "$Port"
+
+# 3. Verify Frontend Dist exists (Build if missing)
 if (-not (Test-Path (Join-Path $distDir "index.html"))) {
     Write-Host "[*] React mobile bundle not found in dist. Building frontend..." -ForegroundColor Yellow
     Push-Location $webDir
@@ -49,16 +52,17 @@ if (-not (Test-Path (Join-Path $distDir "index.html"))) {
     Write-Host "[+] Frontend bundled successfully!" -ForegroundColor Green
 }
 
-# 3. If Dev Mode requested, launch Vite Dev Server on port 5173
+# 4. If Dev Mode requested, launch Vite Dev Server on port 5173
 $devProc = $null
 if ($Dev) {
-    Write-Host "[*] Starting React Vite Dev Server (HMR) on port 5173..." -ForegroundColor Cyan
+    Write-Host "[*] Starting React Vite Dev Server (HMR) on port 5173 (API proxy port $Port)..." -ForegroundColor Cyan
     $devProc = Start-Process -FilePath "cmd.exe" -ArgumentList @("/c", "cd /d `"$webDir`" && npm run dev") -PassThru -WindowStyle Normal
 }
 
-# 4. Initialize Cloudflare 4G/WAN Tunnel
+# 5. Initialize Cloudflare 4G/WAN Tunnel
 $tunnelUrl = ""
 $tunnelProc = $null
+$logFile = $null
 
 if (-not $NoTunnel -and (Test-Path $cloudflaredExe)) {
     Write-Host "[*] Initializing secure 4G/WAN Cloudflare Quick Tunnel..." -ForegroundColor Yellow
@@ -137,5 +141,8 @@ try {
     }
     if ($devProc -and -not $devProc.HasExited) {
         Stop-Process -Id $devProc.Id -Force -ErrorAction SilentlyContinue
+    }
+    if ($logFile -and (Test-Path $logFile)) {
+        Remove-Item -Path $logFile -Force -ErrorAction SilentlyContinue
     }
 }

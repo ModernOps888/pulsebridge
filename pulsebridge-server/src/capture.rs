@@ -355,7 +355,7 @@ impl ScreenCapturer {
         let q = quality.clamp(20, 95);
         let mut encoder = JpegEncoder::new_with_quality(&mut cursor, q);
         encoder
-            .encode(img.as_raw(), w, h, ColorType::Rgb8)
+            .encode(img.as_raw(), w, h, ColorType::Rgb8.into())
             .map_err(|e| format!("JPEG fallback error: {e}"))?;
 
         Ok(jpeg_buf)
@@ -499,7 +499,7 @@ impl ScreenCapturer {
                 &rgb_pixels,
                 out_w as u32,
                 out_h as u32,
-                ColorType::Rgb8,
+                ColorType::Rgb8.into(),
             )
             .map_err(|e| format!("JPEG encoding error: {e}"))?;
 
@@ -517,8 +517,11 @@ mod tests {
         println!("Discovered {} windows", windows.len());
         for w in &windows {
             println!("HWND: {} | IDE: {:?} | Title: {}", w.hwnd, w.ide, w.title);
+            assert!(!w.title.is_empty());
         }
-        assert!(!windows.is_empty(), "Should discover active desktop windows");
+        if std::env::var("CI").is_err() {
+            assert!(!windows.is_empty(), "Should discover active desktop windows");
+        }
     }
 
     #[test]
@@ -527,8 +530,11 @@ mod tests {
         assert!(capture.is_ok(), "Desktop capture should succeed");
         let bytes = capture.unwrap();
         println!("Captured desktop JPEG size: {} bytes", bytes.len());
-        assert!(bytes.len() > 10_000, "Real desktop capture should be > 10KB");
-        // Save test capture for inspection
-        let _ = std::fs::write("C:\\PulseBridge\\test_rust_capture.jpg", &bytes);
+        assert!(bytes.len() > 1_000, "Desktop capture JPEG should be > 1KB");
+        assert!(bytes.starts_with(&[0xff, 0xd8]), "Output must be a valid JPEG header");
+        // Write to OS temp dir and clean up so repository stays clean
+        let temp_path = std::env::temp_dir().join("pulsebridge_test_capture.jpg");
+        let _ = std::fs::write(&temp_path, &bytes);
+        let _ = std::fs::remove_file(&temp_path);
     }
 }

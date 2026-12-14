@@ -49,14 +49,14 @@ def test_endpoints():
         for e in entries[:6]:
             print(f"    {'[DIR]' if e.get('is_dir') else '[FILE]'} {e.get('name')} ({e.get('relative_path')})")
 
-    # 4. Test /api/project/structure for Infinity
-    req = urllib.request.Request(f"{BASE_URL}/api/project/structure?project=Infinity", headers=headers)
-    with urllib.request.urlopen(req) as resp:
-        inf_struct = json.loads(resp.read().decode("utf-8"))
-        entries = inf_struct.get("entries", [])
-        print(f"[+] /api/project/structure (Infinity): Root: {inf_struct.get('root_path')}, {len(entries)} top-level entries")
-        for e in entries[:6]:
-            print(f"    {'[DIR]' if e.get('is_dir') else '[FILE]'} {e.get('name')} ({e.get('relative_path')})")
+    # 4. Test /api/project/structure sandbox blocks outside directories
+    try:
+        req = urllib.request.Request(f"{BASE_URL}/api/project/structure?path=C:\\Windows\\System32", headers=headers)
+        with urllib.request.urlopen(req) as resp:
+            raise AssertionError(f"Expected 403 for outside path, got {resp.status}")
+    except urllib.error.HTTPError as e:
+        assert e.code == 403, f"Expected 403 for outside path, got {e.code}"
+        print("[+] /api/project/structure sandbox: blocked outside path with HTTP 403")
 
     # 5. Test /api/chat with a historical conversation ID
     if len(projects) > 0:

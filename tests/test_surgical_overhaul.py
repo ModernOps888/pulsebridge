@@ -17,6 +17,7 @@ import urllib.request
 
 BASE_URL = os.environ.get("PULSEBRIDGE_URL", "http://127.0.0.1:8080")
 PIN = sys.argv[1] if len(sys.argv) > 1 else "8888"
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def request_json(method, path, payload=None, token=None):
@@ -80,7 +81,7 @@ def run_tests():
 
     # Verify MCP server syntax & loadability
     mcp_check = subprocess.run(
-        ["node", "--check", r"C:\PulseBridge\pulsebridge-mcp\index.mjs"],
+        ["node", "--check", os.path.join(REPO_ROOT, "pulsebridge-mcp", "index.mjs")],
         capture_output=True,
         text=True,
     )
@@ -138,7 +139,7 @@ def run_tests():
                     "tool_name": "ask_phone",
                     "action": "Asking mobile user for deployment target",
                     "summary": "Waiting for decision chip selection",
-                    "target_file": "C:\\PulseBridge\\pulsebridge-server\\src\\main.rs",
+                    "target_file": os.path.join(REPO_ROOT, "pulsebridge-server", "src", "main.rs"),
                 }
             ],
         },
@@ -226,14 +227,14 @@ def run_tests():
                     "message": cmd,
                     "target_ide": "antigravity",
                     "action_mode": "execute_command",
-                    "project_path": "C:\\PulseBridge",
+                    "project_path": REPO_ROOT,
                     "command": cmd,
                 },
                 token=token,
             )
             assert_true(
                 status == 200 and cmd_res.get("success") is True and bool(cmd_res.get("stdout")),
-                f"Allowlisted command '{cmd}' executed in C:\\PulseBridge cwd",
+                f"Allowlisted command '{cmd}' executed in {REPO_ROOT} cwd",
             )
 
     print("\n" + "=" * 72)

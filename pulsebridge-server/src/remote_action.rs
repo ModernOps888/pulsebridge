@@ -249,12 +249,7 @@ impl RemoteActionDispatcher {
         let effective_project_path = cmd
             .project_path
             .clone()
-            .or_else(|| resolved_proj.as_ref().and_then(|p| p.project_path.clone()))
-            .or_else(|| {
-                effective_project_name
-                    .as_deref()
-                    .map(|name| format!("C:\\{}", name))
-            });
+            .or_else(|| resolved_proj.as_ref().and_then(|p| p.project_path.clone()));
 
         // 1. Record in chat stream so phone immediately sees message in chat
         let step = ChatStep {
@@ -344,8 +339,12 @@ impl RemoteActionDispatcher {
                 }
             }
             RemoteActionMode::LaunchProject => {
-                let target_path = effective_project_path.unwrap_or_else(|| "C:\\PulseBridge".to_string());
-                let launch_res = Self::launch_ide_project(&ide, &target_path);
+                let target_path = effective_project_path.unwrap_or_else(|| {
+                    crate::workspace::default_workspace_root()
+                        .to_string_lossy()
+                        .to_string()
+                });
+                let launch_res = Self::launch_ide_project(&ide, &target_path, state);
                 let ok = launch_res.is_ok();
                 let msg = launch_res.unwrap_or_else(|e| e);
                 if ok {
@@ -394,7 +393,7 @@ impl RemoteActionDispatcher {
                 }
 
                 let (ok, combined_out, stderr_opt, code_opt, used_dir) =
-                    Self::execute_quick_shell_command(&shell_cmd, effective_project_path.as_deref()).await;
+                    Self::execute_quick_shell_command(&shell_cmd, effective_project_path.as_deref(), state).await;
 
                 let msg = if ok {
                     format!("Command '{}' succeeded in {}", shell_cmd, used_dir)
@@ -425,8 +424,10 @@ impl RemoteActionDispatcher {
         project_name: Option<&str>,
         conversation_id: Option<&str>,
     ) {
-        let user_profile = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\Users\\Default".to_string());
-        let brain_inbox = Path::new(&user_profile)
+        let home = std::env::var("USERPROFILE")
+            .or_else(|_| std::env::var("HOME"))
+            .unwrap_or_else(|_| ".".to_string());
+        let brain_inbox = Path::new(&home)
             .join(".gemini")
             .join("antigravity")
             .join("brain")
@@ -448,7 +449,7 @@ impl RemoteActionDispatcher {
         let _ = fs::write(target, data.to_string());
 
         // Also save to PulseBridge local inbox
-        let pb_inbox = Path::new("C:\\PulseBridge").join(".inbox");
+        let pb_inbox = crate::workspace::default_workspace_root().join(".inbox");
         let _ = fs::create_dir_all(&pb_inbox);
         let _ = fs::write(pb_inbox.join("latest_prompt.txt"), message);
     }
@@ -508,15 +509,19 @@ impl RemoteActionDispatcher {
         let ide_type = win.ide.clone();
         let msg = message.to_string();
 
-        // 1. Fast native Win32 clipboard copy (with PowerShell fallback)
-        if !set_clipboard_text(&msg) {
-            let copy_status = Command::new("powershell")
-                .args(["-NoProfile", "-Command", &format!("Set-Clipboard -Value @'\n{}\n'@", msg.replace("'", "''"))])
-                .status();
-
-            if copy_status.is_err() || !copy_status.unwrap().success() {
-                return Err("Failed to copy prompt to clipboard".to_string());
+        // 1. Native Win32 clipboard copy directly (no PowerShell shell-out)
+        let mut copied = set_clipboard_text(&msg);
+        if !copied {
+            for _ in 0..4 {
+                std::thread::sleep(Duration::from_millis(25));
+                if set_clipboard_text(&msg) {
+                    copied = true;
+                    break;
+                }
             }
+        }
+        if !copied {
+            return Err("Failed to copy prompt to Win32 clipboard".to_string());
         }
 
         // 2. Perform focus and keystroke injection in a dedicated station-attached OS thread
@@ -630,11 +635,29 @@ impl RemoteActionDispatcher {
         }
     }
 
-    fn launch_ide_project(ide: &IdeSource, path: &str) -> Result<String, String> {
-        let proj_folder_name = Path::new(path)
+    fn find_executable_in_path(names: &[&str]) -> Option<std::path::PathBuf> {
+        let path_var = std::env::var_os("PATH")?;
+        for dir in std::env::split_paths(&path_var) {
+            for name in names {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    }
+
+    fn launch_ide_project(ide: &IdeSource, path: &str, state: &SharedState) -> Result<String, String> {
+        let roots = crate::workspace::approved_workspace_roots(Some(state));
+        let clean_path = crate::workspace::is_path_within_approved_roots(Path::new(path), &roots)
+            .ok_or_else(|| "Security Violation: project path is outside approved workspace roots".to_string())?;
+        let clean_path_str = clean_path.to_string_lossy().to_string();
+
+        let proj_folder_name = clean_path
             .file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or(path)
+            .unwrap_or(&clean_path_str)
             .to_lowercase();
 
         // 1. Check if an IDE window with this project folder name is already open; if so, focus it immediately
@@ -659,50 +682,46 @@ impl RemoteActionDispatcher {
             return Ok(format!("Focused active {ide} window: '{title}'"));
         }
 
-        // 2. Otherwise spawn the target IDE binary safely with path as direct argument (no shell injection)
+        // 2. Spawn the target IDE executable directly without cmd.exe / shell mediation
         let local_app_data = std::env::var("LOCALAPPDATA").unwrap_or_default();
-        let candidates: Vec<String> = match ide {
+        let program_files = std::env::var("ProgramFiles").unwrap_or_default();
+        let mut candidates: Vec<std::path::PathBuf> = match ide {
             IdeSource::Antigravity => vec![
-                format!("{}\\Programs\\Antigravity\\Antigravity.exe", local_app_data),
-                "antigravity.cmd".to_string(),
-                "agy.cmd".to_string(),
-                "code.cmd".to_string(),
+                Path::new(&local_app_data).join("Programs").join("Antigravity").join("Antigravity.exe"),
+                Path::new(&program_files).join("Antigravity").join("Antigravity.exe"),
             ],
             IdeSource::Cursor => vec![
-                format!("{}\\Programs\\cursor\\Cursor.exe", local_app_data),
-                "cursor.cmd".to_string(),
-                "cursor".to_string(),
+                Path::new(&local_app_data).join("Programs").join("cursor").join("Cursor.exe"),
+                Path::new(&program_files).join("Cursor").join("Cursor.exe"),
             ],
             IdeSource::VisualStudio => vec![
-                "devenv.exe".to_string(),
-                "code.cmd".to_string(),
+                Path::new(&program_files).join("Microsoft Visual Studio").join("2022").join("Community").join("Common7").join("IDE").join("devenv.exe"),
+                Path::new(&program_files).join("Microsoft Visual Studio").join("2022").join("Professional").join("Common7").join("IDE").join("devenv.exe"),
+                Path::new(&program_files).join("Microsoft Visual Studio").join("2022").join("Enterprise").join("Common7").join("IDE").join("devenv.exe"),
             ],
             IdeSource::VSCode | IdeSource::Custom => vec![
-                format!("{}\\Programs\\Microsoft VS Code\\Code.exe", local_app_data),
-                "code.cmd".to_string(),
-                "code".to_string(),
+                Path::new(&local_app_data).join("Programs").join("Microsoft VS Code").join("Code.exe"),
+                Path::new(&program_files).join("Microsoft VS Code").join("Code.exe"),
             ],
         };
 
-        for bin in &candidates {
-            if Command::new(bin).arg(path).spawn().is_ok() {
-                return Ok(format!("Opened project '{path}' in {ide}"));
+        let path_names: &[&str] = match ide {
+            IdeSource::Antigravity => &["Antigravity.exe", "antigravity.exe", "antigravity.cmd", "agy.cmd"],
+            IdeSource::Cursor => &["Cursor.exe", "cursor.exe", "cursor.cmd"],
+            IdeSource::VisualStudio => &["devenv.exe"],
+            IdeSource::VSCode | IdeSource::Custom => &["Code.exe", "code.exe", "code.cmd"],
+        };
+        if let Some(found) = Self::find_executable_in_path(path_names) {
+            candidates.push(found);
+        }
+
+        for bin in candidates {
+            if bin.is_file() && Command::new(&bin).arg(&clean_path).spawn().is_ok() {
+                return Ok(format!("Opened project '{clean_path_str}' in {ide}"));
             }
         }
 
-        // Fallback via cmd /c start if CLI shims are in user PATH
-        let cmd_name = match ide {
-            IdeSource::Antigravity => "antigravity",
-            IdeSource::Cursor => "cursor",
-            IdeSource::VisualStudio => "devenv",
-            IdeSource::VSCode | IdeSource::Custom => "code",
-        };
-        Command::new("cmd")
-            .args(["/C", cmd_name, path])
-            .spawn()
-            .map_err(|e| format!("Failed to spawn {cmd_name}: {e}"))?;
-
-        Ok(format!("Opened project '{path}' in {ide}"))
+        Err(format!("Failed to locate executable for {ide} without shell"))
     }
 
     pub fn simulate_click(cmd: MouseClickCommand) -> Result<(), String> {
@@ -1280,48 +1299,91 @@ impl RemoteActionDispatcher {
     async fn execute_quick_shell_command(
         cmd: &str,
         cwd_hint: Option<&str>,
+        state: &SharedState,
     ) -> (bool, String, Option<String>, Option<i32>, String) {
-        let trimmed = cmd.trim();
-        let mut work_dir = cwd_hint
-            .map(Path::new)
-            .filter(|p| p.exists() && p.is_dir())
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| {
-                let pb = Path::new("C:\\PulseBridge");
-                if pb.exists() {
-                    pb.to_path_buf()
-                } else {
-                    std::env::current_dir().unwrap_or_else(|_| Path::new("C:\\").to_path_buf())
-                }
-            });
+        let Some((program, args)) = Self::parse_allowlisted_command(cmd) else {
+            return (
+                false,
+                format!("Security Violation: Command '{cmd}' failed allowlist validation."),
+                None,
+                Some(-1),
+                String::new(),
+            );
+        };
 
-        // Smart sub-workspace resolution for monorepos (e.g., C:\PulseBridge -> pulsebridge-server / pulsebridge-web)
-        if trimmed.starts_with("cargo ") && !work_dir.join("Cargo.toml").exists() {
-            let sub_server = work_dir.join("pulsebridge-server");
-            if sub_server.join("Cargo.toml").exists() {
-                work_dir = sub_server;
-            } else if let Ok(entries) = fs::read_dir(&work_dir) {
-                for entry in entries.flatten() {
-                    if entry.path().is_dir() && entry.path().join("Cargo.toml").exists() {
-                        work_dir = entry.path();
-                        break;
+        let roots = crate::workspace::approved_workspace_roots(Some(state));
+        let mut work_dir = match cwd_hint.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(hint) => {
+                match crate::workspace::is_path_within_approved_roots(Path::new(hint), &roots) {
+                    Some(valid) => valid,
+                    None => {
+                        return (
+                            false,
+                            format!(
+                                "Security Violation: Working directory '{hint}' is outside approved workspace roots."
+                            ),
+                            None,
+                            Some(-1),
+                            hint.to_string(),
+                        );
                     }
                 }
             }
-        } else if (trimmed.starts_with("npm ") || trimmed.starts_with("pnpm ") || trimmed.starts_with("yarn "))
+            None => crate::workspace::default_workspace_root(),
+        };
+
+        // Smart sub-workspace resolution within the already-validated work_dir
+        let base_work_dir = work_dir.clone();
+        if program == "cargo" && !work_dir.join("Cargo.toml").exists() {
+            let sub_server = work_dir.join("pulsebridge-server");
+            if sub_server.join("Cargo.toml").exists()
+                && crate::workspace::canonicalize_normalized(&sub_server)
+                    .map(|c| c.starts_with(&base_work_dir))
+                    .unwrap_or(false)
+            {
+                work_dir = sub_server;
+            } else if let Ok(entries) = fs::read_dir(&work_dir) {
+                for entry in entries.flatten() {
+                    if entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false)
+                        && entry.path().join("Cargo.toml").exists()
+                    {
+                        if let Some(canon) = crate::workspace::canonicalize_normalized(&entry.path()) {
+                            if canon.starts_with(&base_work_dir) {
+                                work_dir = canon;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (program == "npm" || program == "pnpm" || program == "yarn")
             && !work_dir.join("package.json").exists()
         {
             let sub_web = work_dir.join("pulsebridge-web");
             let sub_fe = work_dir.join("frontend");
-            if sub_web.join("package.json").exists() {
+            if sub_web.join("package.json").exists()
+                && crate::workspace::canonicalize_normalized(&sub_web)
+                    .map(|c| c.starts_with(&base_work_dir))
+                    .unwrap_or(false)
+            {
                 work_dir = sub_web;
-            } else if sub_fe.join("package.json").exists() {
+            } else if sub_fe.join("package.json").exists()
+                && crate::workspace::canonicalize_normalized(&sub_fe)
+                    .map(|c| c.starts_with(&base_work_dir))
+                    .unwrap_or(false)
+            {
                 work_dir = sub_fe;
             } else if let Ok(entries) = fs::read_dir(&work_dir) {
                 for entry in entries.flatten() {
-                    if entry.path().is_dir() && entry.path().join("package.json").exists() {
-                        work_dir = entry.path();
-                        break;
+                    if entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false)
+                        && entry.path().join("package.json").exists()
+                    {
+                        if let Some(canon) = crate::workspace::canonicalize_normalized(&entry.path()) {
+                            if canon.starts_with(&base_work_dir) {
+                                work_dir = canon;
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -1329,9 +1391,16 @@ impl RemoteActionDispatcher {
 
         let used_dir_str = work_dir.to_string_lossy().to_string();
 
-        let output = tokio::process::Command::new("powershell")
+        // Invoke allowlisted binary directly (NO powershell -Command / cmd /C)
+        let resolved_bin = if cfg!(windows) && matches!(program.as_str(), "npm" | "pnpm" | "yarn") {
+            format!("{program}.cmd")
+        } else {
+            program
+        };
+
+        let output = tokio::process::Command::new(&resolved_bin)
             .current_dir(&work_dir)
-            .args(["-NoProfile", "-Command", trimmed])
+            .args(&args)
             .output()
             .await;
 
@@ -1369,54 +1438,90 @@ impl RemoteActionDispatcher {
         }
     }
 
-    pub fn is_command_allowlisted(cmd: &str) -> bool {
+    fn has_dangerous_flag(args: &[String]) -> bool {
+        for arg in args {
+            let lower = arg.to_lowercase();
+            if lower == "-c"
+                || lower.starts_with("-c=")
+                || lower == "--config"
+                || lower.starts_with("--config=")
+                || lower == "--upload-pack"
+                || lower.starts_with("--upload-pack=")
+                || lower == "--receive-pack"
+                || lower.starts_with("--receive-pack=")
+                || lower == "--script-shell"
+                || lower.starts_with("--script-shell=")
+                || lower == "--exec"
+                || lower.starts_with("--exec=")
+                || lower == "--git-dir"
+                || lower.starts_with("--git-dir=")
+                || lower == "--work-tree"
+                || lower.starts_with("--work-tree=")
+                || lower == "--eval"
+                || lower.starts_with("--eval=")
+                || lower == "-e"
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn parse_allowlisted_command(cmd: &str) -> Option<(String, Vec<String>)> {
         let trimmed = cmd.trim();
-        // Reject shell command chaining, pipes, redirects, backticks, subshells, and multiline injections
+        if trimmed.is_empty() {
+            return None;
+        }
+        // Reject shell command chaining, pipes, redirects, backticks, subshells, quotes, and multiline injections
         if trimmed.contains('&')
             || trimmed.contains(';')
             || trimmed.contains('|')
             || trimmed.contains('`')
             || trimmed.contains('$')
+            || trimmed.contains("$(")
             || trimmed.contains('>')
             || trimmed.contains('<')
             || trimmed.contains('\n')
             || trimmed.contains('\r')
+            || trimmed.contains('\0')
+            || trimmed.contains('"')
+            || trimmed.contains('\'')
         {
-            return false;
+            return None;
         }
 
-        const APPROVED_PREFIXES: &[&str] = &[
-            "git status",
-            "git diff",
-            "git log",
-            "git branch",
-            "git pull",
-            "git fetch",
-            "git show",
-            "cargo check",
-            "cargo test",
-            "cargo build",
-            "cargo clippy",
-            "cargo --version",
-            "rustc --version",
-            "npm test",
-            "npm run",
-            "npm --version",
-            "node --version",
-            "pnpm test",
-            "pnpm run",
-            "yarn test",
-            "yarn run",
-            "pytest",
-            "python -m pytest",
-            "python --version",
-        ];
+        let tokens: Vec<String> = trimmed.split_whitespace().map(|s| s.to_string()).collect();
+        if tokens.is_empty() || Self::has_dangerous_flag(&tokens[1..]) {
+            return None;
+        }
 
-        APPROVED_PREFIXES.iter().any(|prefix| {
-            trimmed == *prefix
-                || (trimmed.starts_with(prefix)
-                    && trimmed.as_bytes().get(prefix.len()) == Some(&b' '))
-        })
+        let bin = tokens[0].as_str();
+        let sub = tokens.get(1).map(|s| s.as_str());
+        let args = tokens[1..].to_vec();
+
+        let allowed = match (bin, sub) {
+            ("git", Some("status" | "diff" | "log" | "branch" | "pull" | "fetch" | "show")) => true,
+            ("cargo", Some("check" | "test" | "build" | "clippy" | "--version")) => true,
+            ("rustc", Some("--version")) if args.len() == 1 => true,
+            ("npm", Some("test" | "run" | "--version")) => true,
+            ("node", Some("--version")) if args.len() == 1 => true,
+            ("pnpm", Some("test" | "run")) => true,
+            ("yarn", Some("test" | "run")) => true,
+            ("pytest", _) => true,
+            ("python", Some("--version")) if args.len() == 1 => true,
+            ("python", Some("-m")) if tokens.get(2).map(|s| s.as_str()) == Some("pytest") => true,
+            _ => false,
+        };
+
+        if allowed {
+            Some((bin.to_string(), args))
+        } else {
+            None
+        }
+    }
+
+    pub fn is_command_allowlisted(cmd: &str) -> bool {
+        Self::parse_allowlisted_command(cmd).is_some()
     }
 }
 
@@ -1426,8 +1531,36 @@ mod tests {
 
     #[test]
     fn test_native_clipboard() {
-        let msg = "PulseBridge Test Prompt: 100% Reliable 🚀";
+        if std::env::var("CI").is_ok() {
+            return;
+        }
+        let prev = get_clipboard_text();
+        let msg = "PulseBridge Test Prompt: Non-Destructive Check";
         let ok = set_clipboard_text(msg);
-        assert!(ok, "Native clipboard copy should succeed");
+        if let Some(old) = prev {
+            let _ = set_clipboard_text(&old);
+        }
+        assert!(ok, "Native clipboard copy should succeed on interactive desktop");
+    }
+
+    #[test]
+    fn test_command_allowlist_and_dangerous_flags() {
+        assert!(RemoteActionDispatcher::is_command_allowlisted("git status"));
+        assert!(RemoteActionDispatcher::is_command_allowlisted("git diff --stat"));
+        assert!(RemoteActionDispatcher::is_command_allowlisted("cargo test"));
+        assert!(RemoteActionDispatcher::is_command_allowlisted("npm run build"));
+        assert!(RemoteActionDispatcher::is_command_allowlisted("python -m pytest"));
+
+        // Reject dangerous flags & injection operators
+        assert!(!RemoteActionDispatcher::is_command_allowlisted("git status --upload-pack=evil"));
+        assert!(!RemoteActionDispatcher::is_command_allowlisted("git status --config=core.sshCommand=calc"));
+        assert!(!RemoteActionDispatcher::is_command_allowlisted("git -c core.editor=calc status"));
+        assert!(!RemoteActionDispatcher::is_command_allowlisted("npm run build --script-shell=powershell"));
+        assert!(!RemoteActionDispatcher::is_command_allowlisted("git status; whoami"));
+        assert!(!RemoteActionDispatcher::is_command_allowlisted("git status | findstr main"));
+        assert!(!RemoteActionDispatcher::is_command_allowlisted("git status && calc"));
+        assert!(!RemoteActionDispatcher::is_command_allowlisted("git status $(whoami)"));
+        assert!(!RemoteActionDispatcher::is_command_allowlisted("git status `whoami`"));
+        assert!(!RemoteActionDispatcher::is_command_allowlisted("powershell -Command Get-Process"));
     }
 }

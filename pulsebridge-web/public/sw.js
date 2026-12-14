@@ -1,5 +1,4 @@
 // PulseBridge PWA Service Worker for Background Notifications & Push
-const CACHE_NAME = 'pulsebridge-v1'
 
 self.addEventListener('install', (event) => {
   self.skipWaiting()

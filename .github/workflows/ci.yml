@@ -1,0 +1,99 @@
+name: PulseBridge CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  rust-server:
+    name: Rust Server (Test & Audit)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: pulsebridge-server
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Cargo registry & build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            pulsebridge-server/target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('pulsebridge-server/Cargo.lock') }}
+      - name: Check & Test
+        run: cargo test
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+      - name: Run cargo audit
+        run: cargo audit
+
+  web-frontend:
+    name: React Web PWA (Lint, Build & Audit)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: pulsebridge-web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: pulsebridge-web/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+      - run: npm audit --audit-level=moderate
+
+  mcp-server:
+    name: MCP Server (Syntax & Audit)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: pulsebridge-mcp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: pulsebridge-mcp/package-lock.json
+      - run: npm ci
+      - run: node --check index.mjs
+      - run: npm audit --audit-level=moderate
+
+  ide-extension:
+    name: IDE Extension (TypeScript & Audit)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: pulsebridge-extension
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install
+      - run: npm run build
+      - run: npm audit --audit-level=moderate
+
+  docs-hygiene:
+    name: Documentation Hygiene Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify zero em-dashes and zero en-dashes in README.md
+        run: |
+          python3 -c '
+          text = open("README.md", encoding="utf-8").read()
+          assert "\u2014" not in text, "Found em-dash in README.md"
+          assert "\u2013" not in text, "Found en-dash in README.md"
+          print("README.md dash hygiene check passed")
+          '

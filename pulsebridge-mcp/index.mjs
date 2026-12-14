@@ -10,7 +10,10 @@ import os from 'os'
 import path from 'path'
 import { fileURLToPath } from 'url'
 
-const BRIDGE_URL = process.env.PULSEBRIDGE_URL || 'http://127.0.0.1:8080'
+const BRIDGE_HOST = process.env.PULSEBRIDGE_HOST || '127.0.0.1'
+const BRIDGE_PORT = process.env.PULSEBRIDGE_PORT || '8080'
+const BRIDGE_URL = process.env.PULSEBRIDGE_URL || `http://${BRIDGE_HOST}:${BRIDGE_PORT}`
+const FETCH_TIMEOUT_MS = 10_000
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 
@@ -42,7 +45,7 @@ function getAuthHeaders() {
 const server = new Server(
   {
     name: 'pulsebridge-mcp',
-    version: '1.0.0',
+    version: '2.1.0',
   },
   {
     capabilities: {
@@ -129,6 +132,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const res = await fetch(`${BRIDGE_URL}/api/ingest/event`, {
         method: 'POST',
         headers: getAuthHeaders(),
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
         body: JSON.stringify({
           ide: 'antigravity',
           event_type: 'alert',
@@ -161,6 +165,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const res = await fetch(`${BRIDGE_URL}/api/ingest/event`, {
         method: 'POST',
         headers: getAuthHeaders(),
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
         body: JSON.stringify({
           ide: 'antigravity',
           event_type: 'status',
@@ -201,6 +206,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const stepRes = await fetch(`${BRIDGE_URL}/api/ingest/event`, {
         method: 'POST',
         headers,
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
         body: JSON.stringify({
           ide: 'antigravity',
           event_type: 'step',
@@ -228,6 +234,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       await fetch(`${BRIDGE_URL}/api/ingest/event`, {
         method: 'POST',
         headers,
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
         body: JSON.stringify({
           ide: 'antigravity',
           event_type: 'alert',
@@ -264,6 +271,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const res = await fetch(`${BRIDGE_URL}/api/inbox?unread_only=true&ack=true`, {
           method: 'GET',
           headers: getAuthHeaders(),
+          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
         })
         if (res.ok) {
           const data = await res.json()
@@ -285,7 +293,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       // 2. Fallback to file-based inbox if live server queue had no unread items
       if (messages.length === 0) {
-        const userProfile = process.env.USERPROFILE || 'C:\\Users\\Default'
+        const userProfile = process.env.USERPROFILE || process.env.HOME || os.homedir()
         const brainInbox = path.join(userProfile, '.gemini', 'antigravity', 'brain', 'forge-inbox')
         const baseDir = process.env.PULSEBRIDGE_DIR || path.resolve(__dirname, '..')
         const localInbox = path.join(baseDir, '.inbox', 'latest_prompt.txt')

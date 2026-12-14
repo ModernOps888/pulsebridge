@@ -38,6 +38,8 @@ action_payloads = [
     ("POST", "/api/action/remote_prompt", {"message": "calc.exe"}),
     ("POST", "/api/ingest/event", {"event_type": "step", "content": "fake step"}),
     ("GET", "/api/status", None),
+    ("GET", "/api/auth/qr", None),
+    ("GET", "/api/project/structure", None),
 ]
 
 for method, endpoint, payload in action_payloads:
@@ -91,6 +93,11 @@ exploit_payloads = [
     ("git status $env:USERNAME", "Variable expansion operator $"),
     ("git status > output.txt", "Output redirection operator >"),
     ("git status < nul", "Input redirection operator <"),
+    ("git status $(whoami)", "Subshell expansion $("),
+    ("git status --upload-pack=evil", "Dangerous git flag --upload-pack"),
+    ("git status --config=core.sshCommand=calc", "Dangerous git flag --config"),
+    ("git -c core.editor=calc status", "Dangerous git flag -c"),
+    ("npm run build --script-shell=powershell", "Dangerous npm flag --script-shell"),
 ]
 
 for cmd, reason in exploit_payloads:
@@ -134,6 +141,10 @@ malicious_origins = [
     "https://evil-hacker.com",
     "https://attacker.site",
     "http://192.168.99.99:9999",
+    "http://localhost.evil.com",
+    "http://127.0.0.1.attacker.com",
+    "http://localhost@evil.com",
+    "https://any-subdomain.trycloudflare.com",
     "null",
 ]
 
@@ -149,27 +160,24 @@ for origin in malicious_origins:
     is_safe = (allow_origin != origin and allow_origin != "*")
     record(f"CORS Origin '{origin}' Denied", is_safe, f"Allow-Origin returned: '{allow_origin}'")
 
-# Whitelisted origin should be allowed
-r_good = requests.options(
-    f"{BASE_URL}/api/action/remote_prompt",
-    headers={
-        "Origin": "http://localhost:8080",
-        "Access-Control-Request-Method": "POST",
-    }
-)
-good_allow = r_good.headers.get("access-control-allow-origin")
-record("CORS Origin 'http://localhost:8080' Allowed", good_allow == "http://localhost:8080", f"Allow-Origin: {good_allow}")
+# Whitelisted origins should be allowed
+for good_origin in ["http://localhost:8080", "http://127.0.0.1:8080"]:
+    r_good = requests.options(
+        f"{BASE_URL}/api/action/remote_prompt",
+        headers={
+            "Origin": good_origin,
+            "Access-Control-Request-Method": "POST",
+        }
+    )
+    good_allow = r_good.headers.get("access-control-allow-origin")
+    record(f"CORS Origin '{good_origin}' Allowed", good_allow == good_origin, f"Allow-Origin: {good_allow}")
 
-# Cloudflare tunnel origin should be allowed
-r_cf = requests.options(
-    f"{BASE_URL}/api/action/remote_prompt",
-    headers={
-        "Origin": "https://any-subdomain.trycloudflare.com",
-        "Access-Control-Request-Method": "POST",
-    }
-)
-cf_allow = r_cf.headers.get("access-control-allow-origin")
-record("CORS Origin 'https://any-subdomain.trycloudflare.com' Allowed", cf_allow == "https://any-subdomain.trycloudflare.com", f"Allow-Origin: {cf_allow}")
+# Workspace sandboxing & conv_id validation checks
+r_trav = requests.get(f"{BASE_URL}/api/project/structure?path=C:\\Windows\\System32", headers=AUTH_HEADERS)
+record("Path Traversal /api/project/structure Blocked 403", r_trav.status_code == 403, f"HTTP {r_trav.status_code}")
+
+r_cid = requests.get(f"{BASE_URL}/api/chat?conversation_id=../../etc/passwd", headers=AUTH_HEADERS)
+record("Invalid conv_id Traversal Blocked 400", r_cid.status_code == 400, f"HTTP {r_cid.status_code}")
 
 # ==============================================================================
 # SECTION 5: WORKSTATION LEVEL ACTIONS VALIDATION (CF_UNICODETEXT & SENDINPUT)

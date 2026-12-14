@@ -12,7 +12,12 @@ pub struct VSCodeWatcher {
 
 impl VSCodeWatcher {
     pub fn new() -> Self {
-        let appdata = std::env::var("APPDATA").unwrap_or_else(|_| "C:\\Users\\Default\\AppData\\Roaming".to_string());
+        let appdata = std::env::var("APPDATA").unwrap_or_else(|_| {
+            let home = std::env::var("USERPROFILE")
+                .or_else(|_| std::env::var("HOME"))
+                .unwrap_or_else(|_| ".".to_string());
+            Path::new(&home).join("AppData").join("Roaming").to_string_lossy().to_string()
+        });
         let workspace_storage_dir = Path::new(&appdata)
             .join("Code")
             .join("User")
