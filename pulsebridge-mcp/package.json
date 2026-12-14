@@ -1,6 +1,6 @@
 {
   "name": "pulsebridge-mcp",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Model Context Protocol Server for PulseBridge Remote Phone Companion",
   "main": "index.mjs",
   "type": "module",

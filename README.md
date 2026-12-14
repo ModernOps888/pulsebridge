@@ -1,30 +1,30 @@
-# PulseBridge v2.1.0
+# PulseBridge v2.1.1
 
 ### Remote AI IDE Companion & Telemetry Bridge
 
 > Local-first mobile bridge for AI coding environments (Google Antigravity, Cursor AI, VS Code, and Visual Studio).
 
-[![Version](https://img.shields.io/badge/Version-v2.1.0-eab308?style=for-the-badge)](https://github.com/ModernOps888/pulsebridge/releases/tag/v2.1.0)
+[![Version](https://img.shields.io/badge/Version-v2.1.1-eab308?style=for-the-badge)](https://github.com/ModernOps888/pulsebridge/releases/tag/v2.1.1)
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-black?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Axum](https://img.shields.io/badge/Axum-0.7-black?style=for-the-badge&logo=rust)](https://github.com/tokio-rs/axum)
 [![React](https://img.shields.io/badge/React-19-black?style=for-the-badge&logo=react)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-6.0-black?style=for-the-badge&logo=typescript)](https://www.typescriptlang.org/)
 [![TailwindCSS](https://img.shields.io/badge/TailwindCSS-v4-black?style=for-the-badge&logo=tailwindcss)](https://tailwindcss.com/)
 [![Windows GDI](https://img.shields.io/badge/Win32-HALFTONE%20GDI-black?style=for-the-badge&logo=windows)](https://learn.microsoft.com/en-us/windows/win32/gdi/windows-gdi)
-[![Security](https://img.shields.io/badge/Security-Hardened%20v2.1.0-10b981?style=for-the-badge&logo=security)](SECURITY.md)
+[![Security](https://img.shields.io/badge/Security-Hardened%20v2.1.1-10b981?style=for-the-badge&logo=security)](SECURITY.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-eab308?style=for-the-badge)](LICENSE)
 
 ---
 
 ## Overview
 
-**PulseBridge v2.1.0** lets developers monitor and interact with their AI coding sessions from a phone over Wi-Fi or a Cloudflare Quick Tunnel.
+**PulseBridge v2.1.1** lets developers monitor and interact with their AI coding sessions from a phone over Wi-Fi or a Cloudflare Quick Tunnel.
 
 The Rust host daemon watches local IDE transcripts and window state, captures desktop or single-window frames with Win32 GDI, and serves a mobile React PWA over HTTP and WebSockets. From your phone, you can inspect agent reasoning and tool calls, tap decision options, browse sandboxed workspace trees, forward mouse clicks/scrolls/hotkeys, and run opt-in allowlisted build or git commands.
 
 ---
 
-## What Changed in v2.1.0
+## What Changed in v2.1.1
 
 1. **Security & Sandboxing Hardening**:
    - **Authenticated QR Endpoint (`GET /api/auth/qr`)**: Requires Bearer token authentication; pairing QR codes for initial setup are printed directly in the server terminal.
@@ -55,7 +55,7 @@ PulseBridge consists of four components inside a single repository:
 |                        HOST WORKSTATION (WINDOWS)                      |
 |                                                                        |
 |   +--------------------------------------------------------------+     |
-|   |              PULSEBRIDGE SERVER v2.1.0 (RUST)                |     |
+|   |              PULSEBRIDGE SERVER v2.1.1 (RUST)                |     |
 |   |                                                              |     |
 |   |   [Win32 HALFTONE GDI]          [Axum 0.7 REST & WebSocket]  |     |
 |   |   - OpenDesktopA("default")     - Authenticated Event Bus    |     |
@@ -76,7 +76,7 @@ PulseBridge consists of four components inside a single repository:
                                     | WebSockets & HTTP (LAN)
                                     | TLS via Cloudflare Quick Tunnel (WAN)
 +-----------------------------------v------------------------------------+
-|                  MOBILE COMPANION v2.1.0 (REACT 19 PWA)                |
+|                  MOBILE COMPANION v2.1.1 (REACT 19 PWA)                |
 |                                                                        |
 |  [IDE Live Viewport]              [Agent Thought & Chat Stream]        |
 |  - 2-Finger Pinch Zoom (100-300%) - Thought & Tool Call Accordion      |
@@ -170,7 +170,7 @@ Or launch via PowerShell (pass `-EnableShellCommands` only if you want opt-in De
 
 ---
 
-## Model Context Protocol (MCP) Integration (`v2.1.0`)
+## Model Context Protocol (MCP) Integration (`v2.1.1`)
 
 `pulsebridge-mcp/index.mjs` reads the active session token from `PULSEBRIDGE_TOKEN` or `%TEMP%\pulsebridge_tokens.json` and authenticates with `Authorization: Bearer` headers.
 
@@ -242,7 +242,7 @@ End-to-end Python suites in [`tests/`](tests/) can be run against a live server 
 ```text
 pulsebridge/
 ├── .github/workflows/ci.yml   # GitHub Actions CI (Rust, Web, MCP, Extension, Docs)
-├── pulsebridge-server/        # Rust backend (Axum 0.7, v2.1.0)
+├── pulsebridge-server/        # Rust backend (Axum 0.7, v2.1.1)
 │   ├── Cargo.toml
 │   └── src/
 │       ├── main.rs            # Server startup, CLI flags, strict CORS, static serving
@@ -257,9 +257,9 @@ pulsebridge/
 │       ├── workspace.rs       # Canonicalized workspace roots & conv_id validation
 │       ├── watchers/          # Transcript & workspace watchers (Antigravity, Cursor, VS Code)
 │       └── ws.rs              # Authenticated WebSocket streaming & per-IP auth lockout
-├── pulsebridge-web/           # React 19 + TypeScript + Tailwind v4 PWA (v2.1.0)
-├── pulsebridge-mcp/           # Model Context Protocol stdio server (v2.1.0)
-├── pulsebridge-extension/     # VS Code / Cursor companion extension (v2.1.0)
+├── pulsebridge-web/           # React 19 + TypeScript + Tailwind v4 PWA (v2.1.1)
+├── pulsebridge-mcp/           # Model Context Protocol stdio server (v2.1.1)
+├── pulsebridge-extension/     # VS Code / Cursor companion extension (v2.1.1)
 ├── scripts/                   # start-bridge.bat, start-bridge.ps1, setup.ps1
 ├── tests/                     # Python SecOps, stress, and E2E verification suites
 ├── ARCHITECTURE.md            # System architecture specification
