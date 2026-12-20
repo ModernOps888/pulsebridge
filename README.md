@@ -1,5 +1,7 @@
 # PulseBridge v2.1.1
 
+> **Status: Archived.** This repository is kept read-only for reference. It is no longer being updated, and issues and pull requests are not being monitored. You are welcome to fork it.
+
 ### Remote AI IDE Companion & Telemetry Bridge
 
 > Local-first mobile bridge for AI coding environments (Google Antigravity, Cursor AI, VS Code, and Visual Studio).
